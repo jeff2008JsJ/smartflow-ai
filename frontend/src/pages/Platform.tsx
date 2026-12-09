@@ -1,0 +1,74 @@
+import React, { FormEvent, useState } from 'react'
+import { Building2, Pencil, Plus } from 'lucide-react'
+import { api, fmtDate } from '../api'
+import { Alert, Badge, Field, Loading, Modal, PageHead, useAsync } from '../ui'
+
+const STATUS: Record<string, [string, 'success' | 'info' | 'warning' | 'danger']> = { active: ['Ativa', 'success'], trial: ['Teste', 'info'], past_due: ['Pagamento pendente', 'warning'], suspended: ['Suspensa', 'danger'] }
+const NEW = { company_name: '', admin_name: '', admin_email: '', admin_password: '', plan: 'free' }
+
+export default function Platform({ onModulesChanged }: { onModulesChanged?: () => void }) {
+  const list = useAsync<any[]>(() => api('/api/v1/platform/companies'))
+  const plans = useAsync<any[]>(() => api('/api/v1/plans'))
+  const [creating, setCreating] = useState<typeof NEW | null>(null)
+  const [editing, setEditing] = useState<any>(null)
+  const [error, setError] = useState('')
+  const planOptions = plans.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)
+
+  async function create(e: FormEvent) {
+    e.preventDefault(); setError('')
+    try { await api('/api/v1/platform/companies', { method: 'POST', json: creating }); setCreating(null); list.reload() } catch (err: any) { setError(err.message) }
+  }
+  async function saveSub(e: FormEvent) {
+    e.preventDefault(); setError('')
+    try {
+      await api(`/api/v1/platform/companies/${editing.id}/subscription`, { method: 'PUT', json: { plan: editing.plan, status: editing.status, current_period_end: editing.current_period_end || null, notes: editing.notes } })
+      await api(`/api/v1/platform/companies/${editing.id}/modules`, { method: 'PUT', json: { enabled_modules: { nfe_validator: Boolean(editing.nfe_validator) } } })
+      setEditing(null); list.reload(); onModulesChanged?.()
+    }
+    catch (err: any) { setError(err.message) }
+  }
+  const total = list.data?.length ?? 0
+  const active = list.data?.filter(c => c.status === 'active').length ?? 0
+  const mrr = list.data?.reduce((s, c) => s + (c.status === 'active' ? plans.data?.find(p => p.id === c.plan)?.price_brl ?? 0 : 0), 0) ?? 0
+
+  return <section className="work-page wide">
+    <PageHead title="Administração SaaS" subtitle="Clientes, planos, assinaturas e módulos opcionais por empresa.">
+      <button className="primary-action" onClick={() => { setError(''); setCreating({ ...NEW }) }}><Plus size={16} /> Novo cliente</button>
+    </PageHead>
+    <section className="metrics three">
+      <div className="metric"><span>Empresas clientes</span><strong>{total}</strong><small>Total cadastrado</small></div>
+      <div className="metric"><span>Assinaturas ativas</span><strong>{active}</strong><small>{total - active} em outras situações</small></div>
+      <div className="metric"><span>Receita mensal estimada</span><strong>R$ {mrr.toLocaleString('pt-BR')}</strong><small>Planos com preço fixo</small></div>
+    </section>
+    <Alert>{!creating && !editing ? error || list.error : ''}</Alert>
+    {!list.data ? <Loading /> : <div className="table-card"><table><thead><tr><th>Empresa</th><th>Plano</th><th>Situação</th><th>Módulos</th><th>Usuários</th><th>Automações</th><th>Documentos</th><th>IA no mês</th><th>Cliente desde</th><th /></tr></thead><tbody>
+      {list.data.map(c => <tr key={c.id}><td><strong><Building2 size={14} /> {c.name}</strong>{c.notes && <small className="muted block">{c.notes}</small>}</td><td>{c.plan_name}</td>
+        <td><Badge tone={STATUS[c.status][1]}>{STATUS[c.status][0]}</Badge></td>
+        <td>{c.enabled_modules?.nfe_validator ? <Badge tone="info">Validador NF-e</Badge> : <Badge>Padrão</Badge>}</td>
+        <td>{c.usage.users}/{c.limits.users ?? '∞'}</td><td>{c.usage.automations}/{c.limits.automations ?? '∞'}</td><td>{c.usage.documents}/{c.limits.documents ?? '∞'}</td><td>{c.usage.ai_messages_month}/{c.limits.ai_messages_month ?? '∞'}</td>
+        <td>{fmtDate(c.created_at)}</td><td className="row-actions"><button className="icon-button" title="Editar assinatura e módulos" onClick={() => { setError(''); setEditing({ ...c, current_period_end: c.current_period_end ?? '', nfe_validator: Boolean(c.enabled_modules?.nfe_validator) }) }}><Pencil size={16} /></button></td></tr>)}
+    </tbody></table></div>}
+    {creating && <Modal title="Novo cliente" onClose={() => setCreating(null)}><form className="form-grid" onSubmit={create}>
+      <Field label="Nome da empresa"><input className="settings-input" required minLength={2} value={creating.company_name} onChange={e => setCreating({ ...creating, company_name: e.target.value })} /></Field>
+      <div className="form-row"><Field label="Nome do administrador"><input className="settings-input" required minLength={2} value={creating.admin_name} onChange={e => setCreating({ ...creating, admin_name: e.target.value })} /></Field>
+        <Field label="E-mail do administrador"><input className="settings-input" type="email" required value={creating.admin_email} onChange={e => setCreating({ ...creating, admin_email: e.target.value })} /></Field></div>
+      <div className="form-row"><Field label="Senha inicial (mín. 10)"><input className="settings-input" type="password" autoComplete="new-password" minLength={10} required value={creating.admin_password} onChange={e => setCreating({ ...creating, admin_password: e.target.value })} /></Field>
+        <Field label="Plano"><select className="settings-input" value={creating.plan} onChange={e => setCreating({ ...creating, plan: e.target.value })}>{planOptions}</select></Field></div>
+      <Alert>{error}</Alert>
+      <div className="modal-actions"><button type="button" className="secondary-action" onClick={() => setCreating(null)}>Cancelar</button><button className="primary-action">Criar cliente</button></div>
+    </form></Modal>}
+    {editing && <Modal title={`Assinatura e módulos · ${editing.name}`} onClose={() => setEditing(null)}><form className="form-grid" onSubmit={saveSub}>
+      <div className="form-row"><Field label="Plano"><select className="settings-input" value={editing.plan} onChange={e => setEditing({ ...editing, plan: e.target.value })}>{planOptions}</select></Field>
+        <Field label="Situação"><select className="settings-input" value={editing.status} onChange={e => setEditing({ ...editing, status: e.target.value })}>{Object.entries(STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></Field></div>
+      <Field label="Vigente até"><input className="settings-input" type="date" value={editing.current_period_end} onChange={e => setEditing({ ...editing, current_period_end: e.target.value })} /></Field>
+      <Field label="Observações internas"><input className="settings-input" maxLength={500} value={editing.notes} onChange={e => setEditing({ ...editing, notes: e.target.value })} /></Field>
+      <label className="cookie-row" style={{ marginBottom: 12 }}>
+        <div><strong>Módulo Validador de NF-e</strong><span>Exibe a aba Validador NF-e para esta empresa (cada cliente configura suas próprias regras fiscais em Configurações &gt; Módulos).</span></div>
+        <input type="checkbox" checked={Boolean(editing.nfe_validator)} onChange={e => setEditing({ ...editing, nfe_validator: e.target.checked })} />
+      </label>
+      {editing.status === 'suspended' && <p className="login-note">Usuários de empresas suspensas não conseguem usar os módulos até a reativação.</p>}
+      <Alert>{error}</Alert>
+      <div className="modal-actions"><button type="button" className="secondary-action" onClick={() => setEditing(null)}>Cancelar</button><button className="primary-action">Salvar</button></div>
+    </form></Modal>}
+  </section>
+}

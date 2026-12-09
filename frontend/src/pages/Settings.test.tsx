@@ -1,0 +1,119 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Branding, User } from '../api'
+import Settings from './Settings'
+
+const adminUser: User = {
+  id: 1,
+  company_id: 1,
+  company_name: 'Empresa Teste',
+  name: 'Maria Admin',
+  email: 'maria@empresa.com',
+  role: 'admin',
+  is_platform_admin: true,
+}
+
+const defaultBranding: Branding = {
+  brand_name: 'SmartFlow',
+  logo_url: '',
+  primary_color: '#1b3556',
+  accent_color: '#287c87',
+  company_name: 'Empresa Teste',
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+describe('Settings (invites & Stripe billing)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows SMTP delivery confirmation when creating an invite', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/api/v1/users/invitations') && init?.method === 'POST') {
+        return jsonResponse({ email: 'novo@empresa.com', role: 'manager', invite_url: 'https://app.test/?convite=abc', email_sent: true }, 201)
+      }
+      if (url.includes('/api/v1/users/invitations')) return jsonResponse([])
+      if (url.includes('/api/v1/users')) return jsonResponse([adminUser])
+      return jsonResponse([])
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Usuários" />)
+    await user.type(await screen.findByPlaceholderText('nome@empresa.com'), 'novo@empresa.com')
+    await user.click(screen.getByRole('button', { name: /gerar convite/i }))
+
+    expect(await screen.findByText(/convite enviado por e-mail/i)).toBeInTheDocument()
+  })
+
+  it('triggers Stripe checkout and shows customer portal button when Stripe is configured', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/api/v1/company/subscription')) {
+        return jsonResponse({
+          plan: 'free',
+          plan_label: 'Gratuito',
+          status: 'active',
+          usage: { users: 1, automations: 0, integrations: 0, documents: 0 },
+          limits: { users: 3, automations: 5, integrations: 2, documents: 50 },
+        })
+      }
+      if (url.includes('/api/v1/plans')) {
+        return jsonResponse([
+          { id: 'free', name: 'Gratuito', price_brl: 0, limits: { users: 3, automations: 5, integrations: 2, documents: 50, storage_mb: 100, ai_messages_month: 50 } },
+          { id: 'pro', name: 'Profissional', price_brl: 299, limits: { users: 20, automations: 50, integrations: 20, documents: 2000, storage_mb: 5120, ai_messages_month: 2000 } },
+        ])
+      }
+      if (url.includes('/api/v1/billing/status')) {
+        return jsonResponse({ configured: true, available_plans: ['pro', 'enterprise'], has_customer: true })
+      }
+      if (url.includes('/api/v1/billing/checkout') && init?.method === 'POST') {
+        return jsonResponse({ checkout_url: 'https://checkout.stripe.com/session_123' })
+      }
+      return jsonResponse([])
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Plano" />)
+    expect(await screen.findByRole('button', { name: /gerenciar assinatura/i })).toBeInTheDocument()
+    const upgradeBtn = await screen.findByRole('button', { name: /assinar com stripe/i })
+    await user.click(upgradeBtn)
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/billing/checkout', expect.objectContaining({ method: 'POST' }))
+    })
+  })
+
+  it('applies 1-click RPTG preset and saves per-company NF-e rules in Módulos tab', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/api/v1/company/modules') && init?.method === 'PUT') {
+        return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: JSON.parse(String(init.body)).nfe_config, rptg_preset: {} })
+      }
+      if (url.includes('/api/v1/company/modules')) {
+        return jsonResponse({
+          enabled_modules: { nfe_validator: true },
+          nfe_config: { recipient_cnpj: '', allowed_ncms: [], allowed_csts: [], ipi_rate: null, icms_sp_rate: null, icms_other_rate: null, require_fob: false, require_volumes_weight: true, partner_label: 'fornecedor', use_rptg_workbook: false },
+          rptg_preset: { recipient_cnpj: '11.222.333/0001-81', allowed_ncms: ['84189900'], allowed_csts: ['0102', '400', '0900'], ipi_rate: 15, icms_sp_rate: 18, icms_other_rate: 12, require_fob: true, require_volumes_weight: true, partner_label: 'parceiro', use_rptg_workbook: true },
+        })
+      }
+      return jsonResponse([])
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Módulos" />)
+    await user.click(await screen.findByRole('button', { name: /aplicar modelo padrão/i }))
+    expect(screen.getByDisplayValue('11.222.333/0001-81')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /salvar regras da empresa/i }))
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/company/modules', expect.objectContaining({ method: 'PUT' }))
+    })
+  })
+})
