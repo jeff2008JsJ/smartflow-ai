@@ -35,7 +35,17 @@ function saveCookiePrefs(preferences: boolean, analytics: boolean): CookiePrefs 
   return prefs
 }
 
-export default function CookieConsent({ openModal, onCloseModal }: { openModal: boolean; onCloseModal: () => void }) {
+import type { LegalDocKind } from './LegalDocs'
+
+export default function CookieConsent({
+  openModal,
+  onCloseModal,
+  onOpenLegal,
+}: {
+  openModal: boolean
+  onCloseModal: () => void
+  onOpenLegal?: (kind: LegalDocKind) => void
+}) {
   const [saved, setSaved] = useState<CookiePrefs | null>(() => readCookiePrefs())
   const [showPrefs, setShowPrefs] = useState(false)
   const [prefOpt, setPrefOpt] = useState(() => saved?.preferences ?? true)
@@ -70,7 +80,17 @@ export default function CookieConsent({ openModal, onCloseModal }: { openModal: 
           <Cookie size={20} />
           <div>
             <strong>Usamos cookies (LGPD)</strong>
-            <p>Utilizamos cookies essenciais para autenticação e segurança da sessão, e cookies opcionais para preferências e métricas de uso. Você pode alterar sua escolha a qualquer momento.</p>
+            <p>
+              Utilizamos cookies essenciais para autenticação e segurança da sessão, e cookies opcionais para preferências e métricas de uso. Você pode alterar sua escolha a qualquer momento.
+              {onOpenLegal && (
+                <>
+                  {' '}Consulte nossa{' '}
+                  <button type="button" className="footer-logout" onClick={() => onOpenLegal('privacy')}>Política de Privacidade (LGPD)</button>
+                  {' '}e os{' '}
+                  <button type="button" className="footer-logout" onClick={() => onOpenLegal('terms')}>Termos de Uso</button>.
+                </>
+              )}
+            </p>
           </div>
         </div>
         <div className="cookie-actions">
@@ -83,7 +103,17 @@ export default function CookieConsent({ openModal, onCloseModal }: { openModal: 
 
     {modalVisible && (
       <Modal title="Preferências de cookies (LGPD)" onClose={close}>
-        <p className="page-description">Escolha quais categorias de cookies deseja permitir no SmartFlow AI. Cookies essenciais são necessários para o funcionamento seguro da conta.</p>
+        <p className="page-description">
+          Escolha quais categorias de cookies deseja permitir no SmartFlow AI. Cookies essenciais são necessários para o funcionamento seguro da conta.
+          {onOpenLegal && (
+            <>
+              {' '}Saiba mais na{' '}
+              <button type="button" className="footer-logout" onClick={() => { close(); onOpenLegal('privacy') }}>Política de Privacidade (LGPD)</button>
+              {' '}e nos{' '}
+              <button type="button" className="footer-logout" onClick={() => { close(); onOpenLegal('terms') }}>Termos de Uso</button>.
+            </>
+          )}
+        </p>
         <div className="cookie-list">
           <label className="cookie-row">
             <div>

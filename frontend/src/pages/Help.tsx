@@ -1,9 +1,20 @@
 import React, { useState } from 'react'
-import { ArrowRight, BookOpen, CheckCircle2, Lightbulb, Search } from 'lucide-react'
+import { ArrowRight, BookOpen, CheckCircle2, FileText, Lightbulb, Search, ShieldCheck } from 'lucide-react'
 import { ALL_GUIDES_ORDER, MODULE_GUIDES, QUICK_START } from '../guide'
+import type { LegalDocKind } from '../components/LegalDocs'
 import { Badge, PageHead } from '../ui'
 
-export default function Help({ back, open }: { back: () => void; open?: (page: string) => void }) {
+export default function Help({
+  back,
+  open,
+  onOpenLegal,
+  onOpenCookies,
+}: {
+  back: () => void
+  open?: (page: string) => void
+  onOpenLegal?: (kind: LegalDocKind) => void
+  onOpenCookies?: () => void
+}) {
   const [q, setQ] = useState('')
   const term = q.trim().toLowerCase()
 
@@ -83,5 +94,35 @@ export default function Help({ back, open }: { back: () => void; open?: (page: s
       ))}
       {guides.length === 0 && <p className="page-description">Nenhum tópico encontrado para "{q}".</p>}
     </div>
+
+    {(onOpenLegal || onOpenCookies) && (
+      <div className="settings-card" style={{ maxWidth: 'none', marginTop: 18 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <strong style={{ fontSize: 15 }}>Documentos legais e privacidade (LGPD)</strong>
+            <p className="page-description" style={{ margin: '4px 0 0' }}>
+              Consulte as regras de uso da plataforma, o tratamento de dados pessoais (LGPD) e suas preferências de cookies.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {onOpenLegal && (
+              <>
+                <button type="button" className="secondary-action" onClick={() => onOpenLegal('terms')}>
+                  <FileText size={14} /> Termos de Uso
+                </button>
+                <button type="button" className="secondary-action" onClick={() => onOpenLegal('privacy')}>
+                  <ShieldCheck size={14} /> Política de Privacidade (LGPD)
+                </button>
+              </>
+            )}
+            {onOpenCookies && (
+              <button type="button" className="secondary-action" onClick={onOpenCookies}>
+                Preferências de cookies
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )}
   </section>
 }

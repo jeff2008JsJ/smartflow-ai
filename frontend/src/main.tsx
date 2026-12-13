@@ -14,6 +14,7 @@ import Settings from './pages/Settings'
 import Platform from './pages/Platform'
 import Help from './pages/Help'
 import CookieConsent from './components/CookieConsent'
+import LegalModal, { LegalDocKind } from './components/LegalDocs'
 import { MODULE_GUIDES } from './guide'
 import { applyThemeMode, readThemeMode, ThemeMode } from './theme'
 import { Badge, Modal } from './ui'
@@ -40,9 +41,9 @@ function ThemeSwitch({ mode, onChange }: { mode: ThemeMode; onChange: (m: ThemeM
   </div>
 }
 
-function AuthLayout({ children, onOpenCookies, themeSwitch }: { children: ReactNode; onOpenCookies?: () => void; themeSwitch?: ReactNode }) {
+function AuthLayout({ children, onOpenCookies, onOpenLegal, themeSwitch }: { children: ReactNode; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
   return <div className="login-page"><div className="login-left"><div className="login-brand"><Brand /></div><div className="login-copy"><div className="eyebrow"><Sparkles size={14} /> INTELIGÊNCIA PARA O TRABALHO</div><h1>Menos tarefas manuais.<br /><em>Mais possibilidades.</em></h1><p>Automatize processos, conecte ferramentas e transforme informações em decisões.</p><div className="login-points"><span><Workflow size={17} /> Automações inteligentes</span><span><Plug size={17} /> Integração de sistemas</span><span><Bot size={17} /> Assistência com IA</span></div></div><div className="login-foot">Uma plataforma. Diferentes possibilidades.</div></div>
-    <div className="login-right">{themeSwitch && <div className="login-theme">{themeSwitch}</div>}{children}<div className="right-footer">© {new Date().getFullYear()} <span className="brand-text">SmartFlow AI</span> · Plataforma configurável para empresas{onOpenCookies && <> · <button type="button" className="footer-logout" onClick={onOpenCookies}>Cookies (LGPD)</button></>}</div></div></div>
+    <div className="login-right">{themeSwitch && <div className="login-theme">{themeSwitch}</div>}{children}<div className="right-footer">© {new Date().getFullYear()} <span className="brand-text">SmartFlow AI</span> · Plataforma configurável para empresas{onOpenLegal && <> · <button type="button" className="footer-logout" onClick={() => onOpenLegal('terms')}>Termos de Uso</button> · <button type="button" className="footer-logout" onClick={() => onOpenLegal('privacy')}>Política de Privacidade (LGPD)</button></>}{onOpenCookies && <> · <button type="button" className="footer-logout" onClick={onOpenCookies}>Cookies (LGPD)</button></>}</div></div></div>
 }
 
 function useSubmit(onDone: (data: AuthResponse) => void) {
@@ -54,7 +55,7 @@ function useSubmit(onDone: (data: AuthResponse) => void) {
   return { loading, error, run }
 }
 
-function Login({ onLogin, needsSetup, onOpenCookies, themeSwitch }: { onLogin: (d: AuthResponse) => void; needsSetup: boolean; onOpenCookies?: () => void; themeSwitch?: ReactNode }) {
+function Login({ onLogin, needsSetup, onOpenCookies, onOpenLegal, themeSwitch }: { onLogin: (d: AuthResponse) => void; needsSetup: boolean; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
   const [mode, setMode] = useState<'login' | 'setup' | 'forgot'>(needsSetup ? 'setup' : 'login')
   useEffect(() => { if (needsSetup) setMode('setup') }, [needsSetup])
   const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [name, setName] = useState(''); const [company, setCompany] = useState('')
@@ -78,7 +79,7 @@ function Login({ onLogin, needsSetup, onOpenCookies, themeSwitch }: { onLogin: (
     : mode === 'setup'
       ? ['PRIMEIRO ACESSO', 'Configure a plataforma', 'Crie a empresa administradora e o primeiro usuário.']
       : ['RECUPERAÇÃO DE SENHA', 'Redefinir senha', 'Informe seu e-mail para receber o link de redefinição.']
-  return <AuthLayout onOpenCookies={onOpenCookies} themeSwitch={themeSwitch}><form className="login-card" onSubmit={submit}><div className="mobile-brand"><Brand /></div>
+  return <AuthLayout onOpenCookies={onOpenCookies} onOpenLegal={onOpenLegal} themeSwitch={themeSwitch}><form className="login-card" onSubmit={submit}><div className="mobile-brand"><Brand /></div>
     <div className="login-heading"><span className="eyebrow dark">{heading[0]}</span><h2>{heading[1]}</h2><p>{heading[2]}</p></div>
     {mode === 'setup' && <><label className="field-label">Empresa</label><div className="input-wrap"><Building2 size={18} /><input value={company} onChange={e => setCompany(e.target.value)} placeholder="Nome da empresa" minLength={2} required /></div>
       <label className="field-label">Seu nome</label><div className="input-wrap"><UserIcon size={18} /><input value={name} onChange={e => setName(e.target.value)} placeholder="Nome completo" minLength={2} required /></div></>}
@@ -91,17 +92,23 @@ function Login({ onLogin, needsSetup, onOpenCookies, themeSwitch }: { onLogin: (
     {mode === 'login' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => { setMode('forgot'); setForgotMsg(''); setForgotErr('') }}>Esqueci minha senha</button></p>}
     {mode === 'forgot' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => setMode('login')}>Voltar para o login</button></p>}
     {needsSetup && mode !== 'forgot' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => setMode(mode === 'login' ? 'setup' : 'login')}>{mode === 'login' ? 'Primeiro acesso? Configurar plataforma' : 'Já tenho conta'}</button></p>}
+    <p className="login-note">
+      Ao continuar, você concorda com os{' '}
+      {onOpenLegal ? <button type="button" className="footer-logout" onClick={() => onOpenLegal('terms')}>Termos de Uso</button> : 'Termos de Uso'}
+      {' '}e a{' '}
+      {onOpenLegal ? <button type="button" className="footer-logout" onClick={() => onOpenLegal('privacy')}>Política de Privacidade (LGPD)</button> : 'Política de Privacidade (LGPD)'}.
+    </p>
     <p className="login-note">Problemas para acessar? Entre em contato com o administrador da sua empresa.</p></form></AuthLayout>
 }
 
-function ResetPassword({ resetToken, done }: { resetToken: string; done: () => void }) {
+function ResetPassword({ resetToken, done, onOpenCookies, onOpenLegal, themeSwitch }: { resetToken: string; done: () => void; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
   const [password, setPassword] = useState(''); const [loading, setLoading] = useState(false); const [error, setError] = useState(''); const [ok, setOk] = useState(false)
   async function submit(e: FormEvent) {
     e.preventDefault(); setError(''); setLoading(true)
     try { await api('/api/v1/auth/reset-password', { method: 'POST', json: { token: resetToken, new_password: password } }); setOk(true) }
     catch (err: any) { setError(err.message) } finally { setLoading(false) }
   }
-  return <AuthLayout><form className="login-card" onSubmit={submit}>
+  return <AuthLayout onOpenCookies={onOpenCookies} onOpenLegal={onOpenLegal} themeSwitch={themeSwitch}><form className="login-card" onSubmit={submit}>
     <div className="login-heading"><span className="eyebrow dark">REDEFINIR SENHA</span><h2>Crie uma nova senha</h2><p>{ok ? 'Senha redefinida com sucesso. Faça login com a nova senha.' : 'Escolha uma nova senha com no mínimo 10 caracteres.'}</p></div>
     {!ok && <><label className="field-label">Nova senha (mínimo 10 caracteres)</label><PasswordInput value={password} onChange={setPassword} autoComplete="new-password" minLength={10} />
       {error && <div className="error-message" role="alert">{error}</div>}
@@ -109,12 +116,12 @@ function ResetPassword({ resetToken, done }: { resetToken: string; done: () => v
     <p className="login-note"><button type="button" className="footer-logout" onClick={done}>Ir para o login</button></p></form></AuthLayout>
 }
 
-function AcceptInvite({ inviteToken, onLogin, cancel }: { inviteToken: string; onLogin: (d: AuthResponse) => void; cancel: () => void }) {
+function AcceptInvite({ inviteToken, onLogin, cancel, onOpenCookies, onOpenLegal, themeSwitch }: { inviteToken: string; onLogin: (d: AuthResponse) => void; cancel: () => void; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
   const [info, setInfo] = useState<{ email: string; role: string; company_name: string } | null>(null); const [loadError, setLoadError] = useState('')
   const [name, setName] = useState(''); const [password, setPassword] = useState('')
   const { loading, error, run } = useSubmit(onLogin)
   useEffect(() => { api(`/api/v1/auth/invite/${encodeURIComponent(inviteToken)}`).then(setInfo).catch(e => setLoadError(e.message)) }, [inviteToken])
-  return <AuthLayout><form className="login-card" onSubmit={e => run(e, () => api('/api/v1/auth/accept-invite', { method: 'POST', json: { token: inviteToken, name, password } }))}>
+  return <AuthLayout onOpenCookies={onOpenCookies} onOpenLegal={onOpenLegal} themeSwitch={themeSwitch}><form className="login-card" onSubmit={e => run(e, () => api('/api/v1/auth/accept-invite', { method: 'POST', json: { token: inviteToken, name, password } }))}>
     <div className="login-heading"><span className="eyebrow dark">CONVITE</span><h2>{info ? `Entrar em ${info.company_name}` : 'Convite'}</h2><p>{info ? `${info.email} · perfil ${roleLabel[info.role]}` : loadError || 'Verificando convite...'}</p></div>
     {info && <><label className="field-label">Seu nome</label><div className="input-wrap"><UserIcon size={18} /><input value={name} onChange={e => setName(e.target.value)} minLength={2} required /></div>
       <label className="field-label">Crie uma senha (mínimo 10 caracteres)</label><PasswordInput value={password} onChange={setPassword} autoComplete="new-password" minLength={10} />
@@ -126,7 +133,7 @@ function AcceptInvite({ inviteToken, onLogin, cancel }: { inviteToken: string; o
 type Page = 'Visão geral' | 'Automações' | 'Documentos' | 'Validador NF-e' | 'Assistente de IA' | 'Integrações' | 'Processos' | 'Relatórios' | 'Configurações' | 'Central de ajuda' | 'Administração SaaS'
 const NAV: [Page, typeof LayoutDashboard][] = [['Visão geral', LayoutDashboard], ['Processos', ClipboardList], ['Automações', Workflow], ['Documentos', FileSpreadsheet], ['Validador NF-e', FileCheck2], ['Assistente de IA', Bot], ['Integrações', Plug], ['Relatórios', ChartNoAxesCombined]]
 
-function Dashboard({ user, onLogout, onOpenCookies, themeSwitch }: { user: User; onLogout: () => void; onOpenCookies: () => void; themeSwitch: ReactNode }) {
+function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: { user: User; onLogout: () => void; onOpenCookies: () => void; onOpenLegal: (kind: LegalDocKind) => void; themeSwitch: ReactNode }) {
   const [billingReturn] = useState(() => new URLSearchParams(location.search).get('billing'))
   const [page, setPage] = useState<Page>(() => billingReturn ? 'Configurações' : 'Visão geral')
   const [branding, setBranding] = useState<Branding | null>(null)
@@ -162,7 +169,7 @@ function Dashboard({ user, onLogout, onOpenCookies, themeSwitch }: { user: User;
       case 'Relatórios': return <Reports />
       case 'Configurações': return <Settings user={user} branding={branding} onBranding={setBranding} initialTab={billingReturn ? 'Plano' : undefined} onModulesChanged={reloadModules} />
       case 'Administração SaaS': return <Platform onModulesChanged={reloadModules} />
-      default: return <Help back={() => open('Visão geral')} open={open} />
+      default: return <Help back={() => open('Visão geral')} open={open} onOpenLegal={onOpenLegal} onOpenCookies={onOpenCookies} />
     }
   }
   const navButton = (label: Page, Icon: typeof LayoutDashboard) => <button type="button" key={label} className={`nav-button ${page === label ? 'active' : ''}`} onClick={() => open(label)} title={label}><Icon size={18} /><span>{label}</span></button>
@@ -187,7 +194,7 @@ function Dashboard({ user, onLogout, onOpenCookies, themeSwitch }: { user: User;
         {matches.length > 0 && <div className="search-results">{matches.map(m => <button key={m} onClick={() => open(m)}>{m}</button>)}</div>}</div>
         <div className="avatar small">{initials}</div></div></header>
       {content()}
-      <footer>{user.company_name} <span>•</span> Ambiente empresarial <span>•</span> <button type="button" className="footer-logout" onClick={() => open('Central de ajuda')}>Guia completo</button> <span>•</span> <button type="button" className="footer-logout" onClick={onOpenCookies}>Preferências de cookies</button> <span>•</span> <button className="footer-logout" onClick={onLogout}>Encerrar sessão</button></footer></main>
+      <footer>{user.company_name} <span>•</span> Ambiente empresarial <span>•</span> <button type="button" className="footer-logout" onClick={() => open('Central de ajuda')}>Guia completo</button> <span>•</span> <button type="button" className="footer-logout" onClick={() => onOpenLegal('terms')}>Termos de Uso</button> <span>•</span> <button type="button" className="footer-logout" onClick={() => onOpenLegal('privacy')}>Privacidade (LGPD)</button> <span>•</span> <button type="button" className="footer-logout" onClick={onOpenCookies}>Preferências de cookies</button> <span>•</span> <button className="footer-logout" onClick={onLogout}>Encerrar sessão</button></footer></main>
     {showGuide && (
       <Modal title={`Como funciona — ${currentGuide.page}`} onClose={() => setShowGuide(false)}>
         <p className="page-description" style={{ marginBottom: 8 }}>{currentGuide.summary}</p>
@@ -218,6 +225,7 @@ export function App() {
   const [checking, setChecking] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
   const [cookieModal, setCookieModal] = useState(false)
+  const [legalDoc, setLegalDoc] = useState<LegalDocKind | null>(null)
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode())
   const [invite, setInvite] = useState(() => new URLSearchParams(location.search).get('convite'))
   const [resetToken, setResetToken] = useState(() => new URLSearchParams(location.search).get('redefinir'))
@@ -246,12 +254,13 @@ export function App() {
     if (invite) { setInvite(null); history.replaceState(null, '', location.pathname) }
   }
   const themeSwitch = <ThemeSwitch mode={themeMode} onChange={setThemeMode} />
-  const cookies = <CookieConsent openModal={cookieModal} onCloseModal={() => setCookieModal(false)} />
+  const cookies = <CookieConsent openModal={cookieModal} onCloseModal={() => setCookieModal(false)} onOpenLegal={setLegalDoc} />
+  const legal = <LegalModal kind={legalDoc} onClose={() => setLegalDoc(null)} onSwitch={setLegalDoc} />
   if (checking) return <div className="loading-screen"><div className="brand-mark"><Sparkles /></div><span>Verificando sessão...</span></div>
-  if (user) return <><Dashboard user={user} onLogout={logout} onOpenCookies={() => setCookieModal(true)} themeSwitch={themeSwitch} />{cookies}</>
-  if (resetToken) return <><ResetPassword resetToken={resetToken} done={() => { setResetToken(null); history.replaceState(null, '', location.pathname) }} />{cookies}</>
-  if (invite) return <><AcceptInvite inviteToken={invite} onLogin={login} cancel={() => { setInvite(null); history.replaceState(null, '', location.pathname) }} />{cookies}</>
-  return <><Login onLogin={login} needsSetup={needsSetup} onOpenCookies={() => setCookieModal(true)} themeSwitch={themeSwitch} />{cookies}</>
+  if (user) return <><Dashboard user={user} onLogout={logout} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+  if (resetToken) return <><ResetPassword resetToken={resetToken} done={() => { setResetToken(null); history.replaceState(null, '', location.pathname) }} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+  if (invite) return <><AcceptInvite inviteToken={invite} onLogin={login} cancel={() => { setInvite(null); history.replaceState(null, '', location.pathname) }} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+  return <><Login onLogin={login} needsSetup={needsSetup} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
 }
 
 const rootEl = document.getElementById('root')

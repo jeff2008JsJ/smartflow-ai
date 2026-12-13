@@ -92,4 +92,20 @@ describe('App authentication & recovery flows', () => {
     await user.click(screen.getByRole('button', { name: /automático/i }))
     expect(localStorage.getItem('sf_theme_mode')).toBe('auto')
   })
+
+  it('opens Termos de Uso and Política de Privacidade (LGPD) from login and cookie banner', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ needs_setup: false }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    const termsButtons = await screen.findAllByRole('button', { name: /termos de uso/i })
+    await user.click(termsButtons[0])
+    expect(await screen.findByText(/1\. Objeto e aceitação/i)).toBeInTheDocument()
+    expect(screen.getByText(/Aviso ao operador/i)).toBeInTheDocument()
+
+    const privacyBtns = screen.getAllByRole('button', { name: /política de privacidade \(lgpd\)/i })
+    await user.click(privacyBtns[0])
+    expect(await screen.findByText(/1\. Compromisso com a LGPD/i)).toBeInTheDocument()
+    expect(screen.getByText(/Encarregado pelo Tratamento de Dados \(DPO\)/i)).toBeInTheDocument()
+  })
 })
