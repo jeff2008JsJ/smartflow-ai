@@ -233,6 +233,31 @@ def test_danfe_description_continuation_with_numbers_is_not_a_pending_item(monke
     assert parsed["pending_danfe_items"] == []
 
 
+def test_danfe_with_zero_parsed_rows_can_recover_items_beyond_known_hints(monkeypatch):
+    text = _layout().replace(
+        "ABC-4        Peça fictícia             85011019   0900  5949  UN  2,00  5,00  10,00",
+        "ABC-4 Peça fictícia 85011019 0900 5949 UN 2,00 5,00 10,00",
+    ).replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "Item ZZ/01 - R$10,00",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+
+    def model(system, messages):
+        assert "apenas as linhas indicadas como pendentes" not in system
+        return ('{"items":['
+                '{"code":"ABC-4","ncm":"85011019","cst":"0900","cfop":"5949","qty":2,"unit_value":5,"total_value":10},'
+                '{"code":"ZZ/01","total_value":10}]}')
+
+    monkeypatch.setattr(nfe, "call_model", model)
+    parsed = nfe.extract_nfe_document(doc, _pdf(text))
+    assert [item["code"] for item in parsed["items"]] == ["ABC-4", "ZZ/01"]
+    assert parsed["pending_danfe_items"] == []
+    fiscal = nfe.validate_nfe_data(parsed)
+    assert any(check["field"] == "CFOP (SP)" and check["status"] == "error" for check in fiscal["checks"])
+
+
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):
     headers, _ = tenants
     company_id = client.get("/api/v1/auth/me", headers=headers).json()["company_id"]

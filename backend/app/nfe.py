@@ -419,6 +419,7 @@ def _matches_pending_item(candidate: dict, pending: dict) -> bool:
 
 
 def _fill_danfe_missing(parsed: dict, text: str) -> dict:
+    parsed_items = parsed.get("items") or []
     pending_items = list(parsed.get("pending_danfe_items") or [])
     if not settings.assistant_configured or not (
         pending_items or any(parsed.get(key) in (None, "", []) for key in _DANFE_TRIGGER_FIELDS)
@@ -434,7 +435,7 @@ def _fill_danfe_missing(parsed: dict, text: str) -> dict:
         + ", ".join(missing)
     )
     content = text[:30000]
-    if pending_items:
+    if parsed_items and pending_items:
         system += "\nEm items, retorne apenas as linhas indicadas como pendentes no início do texto."
         content = "Linhas pendentes:\n" + json.dumps(pending_items)[:10000] + "\nTexto do DANFE:\n" + content
     try:
@@ -450,19 +451,19 @@ def _fill_danfe_missing(parsed: dict, text: str) -> dict:
         if "items" in missing and isinstance(fields.get("items"), list):
             rows = [_clean_danfe_fields(row, _DANFE_ITEM_TEXT, _DANFE_ITEM_NUMBERS)
                     for row in fields["items"][:2000] if isinstance(row, dict)]
-            if pending_items:
-                recovered = []
-                for row in rows:
-                    if row.get("total_value") is None or not re.fullmatch(r"[0-9]{4}", row.get("cfop", "")):
-                        continue
+            recovered = []
+            for row in rows:
+                if not (row.get("code") or row.get("description")):
+                    continue
+                match = None
+                if row.get("total_value") is not None and re.fullmatch(r"[0-9]{4}", row.get("cfop", "")):
                     match = next((i for i, pending in enumerate(pending_items) if _matches_pending_item(row, pending)), None)
                     if match is not None:
                         pending_items.pop(match)
-                        recovered.append(row)
-                if recovered:
-                    cleaned["items"] = [*(parsed.get("items") or []), *recovered]
-            else:
-                cleaned["items"] = [row for row in rows if row.get("code") or row.get("description")]
+                if not parsed_items or match is not None:
+                    recovered.append(row)
+            if recovered:
+                cleaned["items"] = [*parsed_items, *recovered]
         additions = {key: cleaned[key] for key in missing if cleaned.get(key) not in (None, "", [])}
         return {**parsed, **additions, "pending_danfe_items": pending_items,
                 "ai_extracted_fields": list(additions)} if additions else parsed
