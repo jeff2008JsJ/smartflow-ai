@@ -15,6 +15,32 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     vi.restoreAllMocks()
   })
 
+  it('authorizes a saved validation and shows its new send history', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 2, filename: 'NF-exemplo.xml', created_at: '2026-12-19T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/2')) return jsonResponse({
+        validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0, summary: { nf_number: '0002' },
+        checks: [], items_comparison: [], reply_status: 'pending', replies: [],
+      })
+      if (path.endsWith('/reply/approval')) return jsonResponse({
+        reply_status: 'released', reply: { id: 1, delivery: 'sent', recipients: ['fiscal@example.com'],
+          subject: 'Emissão autorizada', created_at: '2026-12-19T10:10:00Z' },
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
+    await user.click(await screen.findByRole('button', { name: 'Autorizar emissão na SEFAZ' }))
+    expect(await screen.findByText('Liberada')).toBeVisible()
+    expect(screen.getByText('Enviado via SMTP')).toBeVisible()
+    expect(fetch).toHaveBeenCalledWith('/api/v1/nfe/validations/2/reply/approval', expect.objectContaining({ method: 'POST' }))
+  })
+
   it('validates multiple NF-e documents in batch and triggers Excel/CSV export', async () => {
     const user = userEvent.setup()
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')

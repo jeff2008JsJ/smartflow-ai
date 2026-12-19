@@ -1,0 +1,167 @@
+import io
+from datetime import date, timedelta
+
+from openpyxl import load_workbook
+from sqlalchemy import select
+
+from app import alerts, nfe_replies, pickups
+from app.config import settings
+from app.database import SessionLocal
+from app.demo import DEMO_XML_VALID
+from app.models import CompanyAlertConfig, User, utcnow
+
+NFE = "/api/v1/nfe"
+PICKUPS = "/api/v1/pickups"
+PUBLIC = "/api/v1/public/pickups"
+
+
+def enable(client, owner, company):
+    row = next(c for c in client.get("/api/v1/platform/companies", headers=owner).json() if c["name"] == company)
+    response = client.put(f"/api/v1/platform/companies/{row['id']}/modules", headers=owner,
+                          json={"enabled_modules": {"nfe_validator": True, "carrier_pickups": True}})
+    assert response.status_code == 200
+
+
+def validate(client, headers, **overrides):
+    doc = client.post("/api/v1/documents", headers=headers,
+                      files={"file": ("exemplo.xml", DEMO_XML_VALID.encode(), "application/xml")})
+    assert doc.status_code == 201, doc.text
+    result = client.post(f"{NFE}/validate", headers=headers, json={"nfe_document_id": doc.json()["id"], **overrides})
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def carrier(client, headers):
+    result = client.post(f"{PICKUPS}/carriers", headers=headers,
+                         json={"name": "Transportadora Exemplo", "email": "coletas@carrier.example.com"})
+    assert result.status_code == 201, result.text
+    return result.json()["id"]
+
+
+def pickup(client, headers, carrier_id, **overrides):
+    yesterday = date.today() - timedelta(days=1)
+    data = {"carrier_id": carrier_id, "reference": "Pedido fictício 12", "protocol": "", "origin": "Origem interna",
+            "requested_on": (yesterday - timedelta(days=1)).isoformat(), "expected_on": yesterday.isoformat(), **overrides}
+    result = client.post(PICKUPS, headers=headers, json=data)
+    assert result.status_code == 201, result.text
+    return result.json()
+
+
+def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenants, monkeypatch):
+    a, b = tenants
+    assert client.get(f"{NFE}/validations", headers=a).status_code == 403
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    cfg = {"reply_recipients": "fiscal@issuer.example.com; expedicao@issuer.example.com",
+           "correction_body": "Corrija a NF-e {nf_number}, por favor.",
+           "approval_subject": "Aprovada {nf_number} por {company}"}
+    assert client.put("/api/v1/company/modules", headers=a, json={"nfe_config": cfg}).status_code == 200
+    assert client.get("/api/v1/company/modules", headers=b).json()["nfe_config"]["reply_recipients"] == ""
+    good = validate(client, a)
+    bad = validate(client, a, expected_recipient_cnpj="11222333000100")
+    assert good["decision"] == "LIBERAR", good["checks"]
+    assert bad["errors_count"] > 0
+    good_route = f"{NFE}/validations/{good['validation_id']}"
+    bad_route = f"{NFE}/validations/{bad['validation_id']}"
+    assert client.post(f"{good_route}/reply/approval", headers=b).status_code == 404
+    assert client.post(f"{bad_route}/reply/approval", headers=a).status_code == 409
+    calls = []
+    monkeypatch.setattr(nfe_replies, "send_email", lambda *args: calls.append(args) or False)
+    monkeypatch.setattr(settings, "smtp_host", "")
+    fallback = client.post(f"{bad_route}/reply/correction", headers=a).json()
+    assert fallback["reply_status"] == "pending"
+    assert fallback["reply"]["delivery"] == "manual"
+    assert fallback["mailto"].startswith("mailto:fiscal@issuer.example.com,expedicao@issuer.example.com?")
+    assert "Corrija a NF-e" in calls[0][2]
+    assert any(check["message"] in calls[0][2] for check in bad["checks"] if check["status"] == "error")
+    monkeypatch.setattr(nfe_replies, "send_email", lambda *args: calls.append(args) or True)
+    assert client.post(f"{bad_route}/reply/correction", headers=a).json()["reply_status"] == "correction_sent"
+    approved = client.post(f"{good_route}/reply/approval", headers=a).json()
+    assert approved["reply_status"] == "released"
+    assert calls[-1][1].startswith("Aprovada 000438 por Empresa A")
+    assert client.post(f"{good_route}/reply/approval", headers=a).status_code == 409
+    history = client.get(bad_route, headers=a).json()["replies"]
+    assert [row["delivery"] for row in history] == ["sent", "manual"]
+    assert all(row["created_at"] for row in history)
+
+
+def test_pickup_sla_alerts_tracking_and_carrier_actions(client, owner, tenants, monkeypatch):
+    a, b = tenants
+    assert client.get(PICKUPS, headers=a).status_code == 403
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    a_carrier = carrier(client, a)
+    b_carrier = carrier(client, b)
+    assert client.put(f"{PICKUPS}/carriers/{a_carrier}", headers=b, json={"name": "Outro"}).status_code == 404
+    draft = validate(client, a)
+    from_nfe = f"{PICKUPS}/from-nfe/{draft['validation_id']}"
+    created = client.post(from_nfe, headers=a).json()
+    assert created["status"] == "draft" and created["reference"] == "000438"
+    assert client.post(from_nfe, headers=a).json()["id"] == created["id"]
+    assert client.post(from_nfe, headers=b).status_code == 404
+
+    delayed = pickup(client, a, a_carrier, notes="Notas internas")
+    assert delayed["unconfirmed"] and delayed["overdue"] and delayed["tracking_protocol"].startswith("COL-")
+    still_waiting = pickup(client, a, a_carrier, protocol="Confirmado pela central", status="confirmed",
+                           expected_on=(date.today() + timedelta(days=3)).isoformat())
+    pickup(client, b, b_carrier, reference="Pedido privado de B")
+    assert client.put("/api/v1/alerts/config", headers=a,
+                      json={"enabled": True, "email_recipients": "logistica@empresa.example", "pickup_sla_hours": 12}).status_code == 200
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == "a@empresa-a.com"))
+        alert = db.scalar(select(CompanyAlertConfig).where(CompanyAlertConfig.company_id == user.company_id))
+        alert.whatsapp_enabled = True
+        db.commit()
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example")
+    monkeypatch.setattr(settings, "smtp_from", "smartflow@example.com")
+    monkeypatch.setattr(alerts, "send_email", lambda *args: True)
+    monkeypatch.setattr(alerts, "_send_whatsapp", lambda *args, **kwargs: (True, "Aceito"))
+    now = utcnow() + timedelta(hours=13)
+    monkeypatch.setattr(pickups, "utcnow", lambda: now)
+    rows = client.get(PICKUPS, headers=a).json()
+    assert next(row for row in rows if row["id"] == still_waiting["id"])["stalled"]
+    assert pickups.check_overdue_pickup_alerts() == 6
+    assert pickups.check_overdue_pickup_alerts() == 0
+    logs = client.get("/api/v1/alerts/logs", headers=a).json()
+    assert {row["event_type"] for row in logs} == {"pickup_overdue", "pickup_unconfirmed", "pickup_stalled"}
+    assert {row["channel"] for row in logs} == {"email", "whatsapp"}
+
+    path = f"{PICKUPS}/{delayed['id']}"
+    assert client.get(f"{path}/links", headers=b).status_code == 404
+    links = client.get(f"{path}/links", headers=a).json()
+    tracking = {"token": links["tracking_token"]}
+    updater = {"token": links["carrier_token"]}
+    assert links["tracking_token"] != links["carrier_token"]
+    assert not {"reference", "protocol", "notes", "origin", "carrier_id"} & client.post(f"{PUBLIC}/track", json=tracking).json().keys()
+    assert client.post(f"{PUBLIC}/carrier", json=tracking).status_code == 404
+    assert client.post(f"{PUBLIC}/track", json=updater).status_code == 404
+    assert client.post(f"{path}/followups", headers=a, json={"detail": "Contato interno"}).status_code == 201
+    monkeypatch.setattr(nfe_replies, "send_email", lambda *args: False)
+    reminder = client.post(f"{path}/reminder", headers=a).json()
+    assert reminder["event"]["kind"] == "reminder"
+    assert all(value in reminder["mailto"] for value in links.values())
+    change = client.post(f"{PUBLIC}/carrier/update", json={**updater, "protocol": "CARR-12", "status": "collected"})
+    assert change.status_code == 200, change.text
+    assert client.post(f"{PUBLIC}/carrier/update", json={**updater, "protocol": "", "status": "confirmed"}).status_code == 409
+    proof = client.post(f"{PUBLIC}/carrier/proof", data=updater, files={"file": ("comprovante.pdf", b"%PDF-demo", "application/pdf")})
+    assert proof.status_code == 201, proof.text
+    public = client.post(f"{PUBLIC}/track", json=tracking)
+    assert public.headers["cache-control"] == "no-store"
+    assert public.json()["status"] == "Coletada"
+    assert [entry["status"] for entry in public.json()["history"]] == ["Comprovante recebido", "Coletada", "Solicitada"]
+    assert "CARR-12" not in public.text and "Contato interno" not in public.text
+    history = client.get(f"{path}/history", headers=a).json()
+    assert {"followup", "proof", "reminder", "status"} <= {entry["kind"] for entry in history}
+    proof_url = f"{path}/proofs/{history[0]['id']}"
+    assert client.get(proof_url, headers=b).status_code == 404
+    assert client.get(proof_url, headers=a).content == b"%PDF-demo"
+    assert client.post(f"{path}/links/carrier/revoke", headers=a).json()["carrier_token"] is None
+    assert client.post(f"{PUBLIC}/carrier", json=updater).status_code == 404
+    rotated = client.post(f"{path}/links/tracking/regenerate", headers=a).json()
+    assert client.post(f"{PUBLIC}/track", json=tracking).status_code == 404
+    assert client.post(f"{PUBLIC}/track", json={"token": rotated["tracking_token"]}).status_code == 200
+    csv = client.get(f"{PICKUPS}/report/csv", headers=a).content.decode("utf-8-sig")
+    assert "Dias de atraso" in csv and delayed["reference"] in csv and "Pedido privado de B" not in csv
+    xlsx = client.get(f"{PICKUPS}/report/xlsx", headers=a)
+    sheet = load_workbook(io.BytesIO(xlsx.content), read_only=True).active
+    assert sheet["A2"].value == "Transportadora Exemplo"

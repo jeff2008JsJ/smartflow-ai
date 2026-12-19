@@ -73,12 +73,24 @@ export const MODULE_GUIDES: Record<string, ModuleGuide> = {
       'Se a empresa usa planilha de controle (.xlsm/.xlsx), selecione-a; no modo genérico, basta deixar "Sem planilha" para validar somente as regras fiscais da NF.',
       'Clique em "Validar NF-e" e aguarde alguns segundos.',
       'Veja o veredito no topo (LIBERAR NF ou INFORMAR PARA ARRUMAR), a tabela de checagens fiscais/logísticas e, quando houver planilha, o confronto item a item.',
-      'Ao final, clique em "Copiar mensagem" para copiar o texto pronto de liberação ou de correção.',
+      'No resultado, envie as divergências para correção ou autorize a emissão na SEFAZ. Os modelos são configurados em Configurações > Módulos e os envios ficam no histórico da validação.',
     ],
     tips: [
       'Novas empresas começam com o módulo desativado e sem nenhuma regra fixa de terceiros; cada cliente usa apenas o que precisa.',
       'Se a NF estiver marcada como "PRÉ-VISUALIZAÇÃO - SEM VALOR FISCAL", aparece apenas um aviso amarelo informativo (não bloqueia a liberação prévia).',
     ],
+  },
+  'Coletas e Transportadoras': {
+    page: 'Coletas e Transportadoras',
+    summary: 'Acompanhe a confirmação, a retirada e o transporte de cada solicitação.',
+    who: 'Empresas com o módulo ativado na Administração SaaS',
+    steps: [
+      'Cadastre a transportadora com seus dados de contato e registre a coleta, ou use "Criar coleta" em uma NF-e validada sem divergências.',
+      'Registre a data prevista, o protocolo da transportadora e as mudanças de situação no acompanhamento.',
+      'Filtre por "Sem confirmação", "Parada" ou "Atrasada" para priorizar cobranças. Abra o histórico para cobrar por e-mail, registrar um contato ou anexar um comprovante.',
+      'Exporte o relatório de atrasos em Excel ou CSV.',
+    ],
+    tips: ['Ajuste as horas do prazo de acompanhamento (padrão: 24 h) e os canais de notificação em Configurações > Alertas.'],
   },
   'Assistente de IA': {
     page: 'Assistente de IA',
@@ -179,6 +191,7 @@ export const ALL_GUIDES_ORDER = [
   'Visão geral',
   'Documentos',
   'Validador NF-e',
+  'Coletas e Transportadoras',
   'Assistente de IA',
   'Processos',
   'Automações',

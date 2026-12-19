@@ -1,6 +1,6 @@
 import React, { CSSProperties, FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { LayoutDashboard, Workflow, FileSpreadsheet, FileCheck2, Bot, Plug, ClipboardList, ChartNoAxesCombined, Search, Settings as SettingsIcon, CircleHelp, LogOut, LockKeyhole, Mail, Eye, EyeOff, Building2, ArrowRight, Sparkles, User as UserIcon, ShieldCheck, CheckCircle2, Lightbulb, Sun, Moon, Monitor } from 'lucide-react'
+import { LayoutDashboard, Workflow, FileSpreadsheet, FileCheck2, Truck, Bot, Plug, ClipboardList, ChartNoAxesCombined, Search, Settings as SettingsIcon, CircleHelp, LogOut, LockKeyhole, Mail, Eye, EyeOff, Building2, ArrowRight, Sparkles, User as UserIcon, ShieldCheck, CheckCircle2, Lightbulb, Sun, Moon, Monitor } from 'lucide-react'
 import { api, assetUrl, AuthResponse, Branding, roleLabel, token, User } from './api'
 import Overview from './pages/Overview'
 import Processes from './pages/Processes'
@@ -8,6 +8,8 @@ import Automations from './pages/Automations'
 import Integrations from './pages/Integrations'
 import Documents from './pages/Documents'
 import NfeValidator from './pages/NfeValidator'
+import CarrierPickups from './pages/CarrierPickups'
+import PublicPickup from './pages/PublicPickup'
 import Assistant from './pages/Assistant'
 import Reports from './pages/Reports'
 import Settings from './pages/Settings'
@@ -143,8 +145,8 @@ function AcceptInvite({ inviteToken, onLogin, cancel, onOpenCookies, onOpenLegal
     <p className="login-note"><button type="button" className="footer-logout" onClick={cancel}>Ir para o login</button></p></form></AuthLayout>
 }
 
-type Page = 'Visão geral' | 'Automações' | 'Documentos' | 'Validador NF-e' | 'Assistente de IA' | 'Integrações' | 'Processos' | 'Relatórios' | 'Configurações' | 'Central de ajuda' | 'Administração SaaS'
-const NAV: [Page, typeof LayoutDashboard][] = [['Visão geral', LayoutDashboard], ['Processos', ClipboardList], ['Automações', Workflow], ['Documentos', FileSpreadsheet], ['Validador NF-e', FileCheck2], ['Assistente de IA', Bot], ['Integrações', Plug], ['Relatórios', ChartNoAxesCombined]]
+type Page = 'Visão geral' | 'Automações' | 'Documentos' | 'Validador NF-e' | 'Coletas e Transportadoras' | 'Assistente de IA' | 'Integrações' | 'Processos' | 'Relatórios' | 'Configurações' | 'Central de ajuda' | 'Administração SaaS'
+const NAV: [Page, typeof LayoutDashboard][] = [['Visão geral', LayoutDashboard], ['Processos', ClipboardList], ['Automações', Workflow], ['Documentos', FileSpreadsheet], ['Validador NF-e', FileCheck2], ['Coletas e Transportadoras', Truck], ['Assistente de IA', Bot], ['Integrações', Plug], ['Relatórios', ChartNoAxesCombined]]
 
 function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: { user: User; onLogout: () => void; onOpenCookies: () => void; onOpenLegal: (kind: LegalDocKind) => void; themeSwitch: ReactNode }) {
   const [billingReturn] = useState(() => new URLSearchParams(location.search).get('billing'))
@@ -152,6 +154,7 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
   const [branding, setBranding] = useState<Branding | null>(null)
   const [enabledModules, setEnabledModules] = useState<Record<string, boolean>>({})
   const [docForAssistant, setDocForAssistant] = useState<number | null>(null)
+  const [pickupFromNfe, setPickupFromNfe] = useState<number>()
   const [query, setQuery] = useState('')
   const [showGuide, setShowGuide] = useState(false)
   const reloadModules = useCallback(() => {
@@ -163,8 +166,9 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
     api<Branding>('/api/v1/company/branding').then(setBranding).catch(() => undefined)
     reloadModules()
   }, [reloadModules])
-  const visibleNav = NAV.filter(([p]) => p !== 'Validador NF-e' || Boolean(enabledModules.nfe_validator))
-  const open = useCallback((p: string) => { setPage(p as Page); setQuery(''); setShowGuide(false); window.scrollTo(0, 0) }, [])
+  const visibleNav = NAV.filter(([p]) => (p !== 'Validador NF-e' || Boolean(enabledModules.nfe_validator))
+    && (p !== 'Coletas e Transportadoras' || Boolean(enabledModules.carrier_pickups)))
+  const open = useCallback((p: string) => { setPage(p as Page); setPickupFromNfe(undefined); setQuery(''); setShowGuide(false); window.scrollTo(0, 0) }, [])
   const initials = user.name.split(' ').filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase() || 'US'
   const style = { '--brand-primary': branding?.primary_color ?? '#173b65', '--brand-accent': branding?.accent_color ?? '#287c87' } as CSSProperties
   const matches = query ? [...visibleNav.map(([p]) => p), 'Configurações', 'Central de ajuda'].filter(p => p.toLowerCase().includes(query.toLowerCase())) : []
@@ -177,7 +181,11 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
       case 'Automações': return <Automations user={user} />
       case 'Integrações': return <Integrations user={user} />
       case 'Documentos': return <Documents askAssistant={id => { setDocForAssistant(id); open('Assistente de IA') }} />
-      case 'Validador NF-e': return enabledModules.nfe_validator ? <NfeValidator /> : <Overview user={user} open={open} enabledModules={enabledModules} />
+      case 'Validador NF-e': return enabledModules.nfe_validator
+        ? <NfeValidator onPickupCreated={enabledModules.carrier_pickups ? id => { open('Coletas e Transportadoras'); setPickupFromNfe(id) } : undefined} />
+        : <Overview user={user} open={open} enabledModules={enabledModules} />
+      case 'Coletas e Transportadoras': return enabledModules.carrier_pickups
+        ? <CarrierPickups initialPickupId={pickupFromNfe} /> : <Overview user={user} open={open} enabledModules={enabledModules} />
       case 'Assistente de IA': return <Assistant user={user} documentId={docForAssistant} setDocumentId={setDocForAssistant} />
       case 'Relatórios': return <Reports />
       case 'Configurações': return <Settings user={user} branding={branding} onBranding={setBranding} initialTab={billingReturn ? 'Plano' : undefined} onModulesChanged={reloadModules} />
@@ -239,7 +247,7 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
   </div>
 }
 
-export function App() {
+function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null)
   const [checking, setChecking] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
@@ -282,6 +290,20 @@ export function App() {
   if (invite) return <><AcceptInvite inviteToken={invite} onLogin={login} cancel={() => { setInvite(null); history.replaceState(null, '', location.pathname) }} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
   if (!needsSetup && !showLogin) return <><Landing onEnterLogin={() => setShowLogin(true)} onDemoLogin={login} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
   return <><Login onLogin={login} needsSetup={needsSetup} onBackToLanding={needsSetup ? undefined : () => setShowLogin(false)} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+}
+
+export function App() {
+  const [hash, setHash] = useState(() => location.hash)
+  useEffect(() => {
+    const onHashChange = () => setHash(location.hash)
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+  const fragment = new URLSearchParams(hash.slice(1))
+  const carrier = fragment.get('atualizar-coleta')
+  if (carrier) return <PublicPickup key={carrier} token={carrier} carrier />
+  const tracking = fragment.get('coleta')
+  return tracking ? <PublicPickup key={tracking} token={tracking} carrier={false} /> : <WorkspaceApp />
 }
 
 const rootEl = document.getElementById('root')

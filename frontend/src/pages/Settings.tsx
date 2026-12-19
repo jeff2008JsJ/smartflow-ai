@@ -252,7 +252,16 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
 
   if (!cfgReq.data) return <Loading />
   const active = Boolean(cfgReq.data.enabled_modules?.nfe_validator)
+  const pickupsActive = Boolean(cfgReq.data.enabled_modules?.carrier_pickups)
+  const emailFields = [
+    ['reply_recipients', 'Destinatários do emissor (separados por vírgula)', 1000],
+    ['correction_subject', 'Assunto: divergências para correção', 240],
+    ['correction_body', 'Mensagem: divergências para correção', 4000],
+    ['approval_subject', 'Assunto: autorização de emissão', 240],
+    ['approval_body', 'Mensagem: autorização de emissão', 4000],
+  ] as const
   const nfe = form ?? {
+    ...Object.fromEntries(emailFields.map(([key]) => [key, cfgReq.data.nfe_config?.[key] ?? ''])),
     validator_title: cfgReq.data.nfe_config?.validator_title ?? 'Validador de NF-e',
     workbook_label: cfgReq.data.nfe_config?.workbook_label ?? 'Planilha de controle',
     custom_instructions: cfgReq.data.nfe_config?.custom_instructions ?? '',
@@ -271,6 +280,7 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
 
   function applyPreset(p: any) {
     setForm({
+      ...Object.fromEntries(emailFields.map(([key]) => [key, nfe[key]])),
       validator_title: p.validator_title ?? 'Validador de NF-e',
       workbook_label: p.workbook_label ?? 'Planilha de controle',
       custom_instructions: p.custom_instructions ?? '',
@@ -296,6 +306,7 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
         method: 'PUT',
         json: {
           nfe_config: {
+            ...Object.fromEntries(emailFields.map(([key]) => [key, nfe[key]])),
             validator_title: nfe.validator_title.trim() || 'Validador de NF-e',
             workbook_label: nfe.workbook_label.trim() || 'Planilha de controle',
             custom_instructions: nfe.custom_instructions.trim(),
@@ -357,9 +368,18 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
       <label className="cookie-row"><div><strong>Exigir volumes e pesos (líquido e bruto &gt; 0)</strong><span>Valida preenchimento de volumes e se peso bruto &gt;= peso líquido.</span></div><input type="checkbox" checked={nfe.require_volumes_weight} onChange={e => set({ require_volumes_weight: e.target.checked })} disabled={!admin} /></label>
       <label className="cookie-row"><div><strong>Usar confronto com planilha de controle (.xlsm/.xlsx)</strong><span>Exibe o seletor de planilha para confrontar itens, quantidades e valores contra a NF-e.</span></div><input type="checkbox" checked={nfe.use_rptg_workbook} onChange={e => set({ use_rptg_workbook: e.target.checked })} disabled={!admin} /></label>
     </div>
+    <h4 className="sub-title">Respostas de NF-e por e-mail</h4>
+    <p className="page-description">Use {'{nf_number}'}, {'{partner}'}, {'{company}'} e {'{divergences}'} nos modelos. Sem SMTP, a plataforma prepara a mensagem para envio manual.</p>
+    {emailFields.map(([key, label, limit]) => <Field key={key} label={label}>
+      {key.endsWith('_body')
+        ? <textarea className="settings-input" rows={4} maxLength={limit} value={nfe[key]} onChange={e => set({ [key]: e.target.value })} disabled={!admin} />
+        : <input className="settings-input" maxLength={limit} value={nfe[key]} onChange={e => set({ [key]: e.target.value })} disabled={!admin} />}
+    </Field>)}
     {admin ? <button className="primary-action" disabled={saving}>{saving ? 'Salvando...' : 'Salvar regras da empresa'}</button>
       : <p className="login-note">Somente administradores podem alterar as regras fiscais da empresa.</p>}
     <Alert>{error}</Alert><Alert kind="success">{notice}</Alert>
+    <h4 className="sub-title">Coletas e Transportadoras</h4>
+    <Badge tone={pickupsActive ? 'success' : 'neutral'}>{pickupsActive ? 'Ativo nesta empresa' : 'Desativado (ative na Administração SaaS)'}</Badge>
   </form>
 }
 
@@ -552,6 +572,9 @@ function AlertsTab({ user }: { user: User }) {
     nfe_divergence: 'Divergência de NF-e',
     process_overdue: 'Processo vencido',
     process_due_soon: 'Prazo próximo',
+    pickup_overdue: 'Coleta atrasada',
+    pickup_unconfirmed: 'Coleta sem confirmação',
+    pickup_stalled: 'Coleta parada',
     test: 'Teste manual',
   }
 
@@ -564,7 +587,7 @@ function AlertsTab({ user }: { user: User }) {
           <Badge tone={current.smtp_configured ? 'success' : 'warning'}>SMTP: {current.smtp_configured ? 'Configurado' : 'Pendente'}</Badge>
         </div>
       </div>
-      <p className="page-description">Receba notificações automáticas quando uma NF-e apresentar divergência ou quando processos estiverem próximos do prazo ou vencidos.</p>
+      <p className="page-description">Receba notificações automáticas sobre divergências de NF-e, prazos de processos e coletas atrasadas.</p>
 
       <label className="cookie-row" style={{ marginBottom: 12 }}>
         <div><strong>Ativar alertas automáticos para esta empresa</strong><span>Quando desligado, nenhum alerta automático será disparado.</span></div>
@@ -618,6 +641,14 @@ function AlertsTab({ user }: { user: User }) {
       )}
 
       <h4 className="sub-title" style={{ marginTop: 12 }}>Gatilhos automáticos</h4>
+      <label className="cookie-row" style={{ marginBottom: 8 }}>
+        <div><strong>Coletas atrasadas, sem confirmação ou paradas</strong><span>Avisa quando o prazo de retirada passa ou a coleta supera o prazo de acompanhamento sem protocolo ou avanço.</span></div>
+        <input type="checkbox" checked={current.notify_pickup_overdue !== false} onChange={e => setField('notify_pickup_overdue', e.target.checked)} disabled={!canEdit} />
+      </label>
+      <Field label="Prazo de acompanhamento da transportadora (horas)">
+        <input className="settings-input" type="number" min={1} max={720} value={current.pickup_sla_hours ?? 24}
+          onChange={e => setField('pickup_sla_hours', Number(e.target.value))} disabled={!canEdit} style={{ maxWidth: 140 }} />
+      </Field>
       <label className="cookie-row" style={{ marginBottom: 8 }}>
         <div><strong>NF-e com divergência ou erro</strong><span>Dispara na validação individual, em lote e na ingestão automática por e-mail.</span></div>
         <input type="checkbox" checked={Boolean(current.notify_nfe_divergence)} onChange={e => setField('notify_nfe_divergence', e.target.checked)} disabled={!canEdit} />

@@ -5,12 +5,12 @@ import re
 import zipfile
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import ROLE_LEVEL, audit, current_user
-from app.models import Document, User
+from app.models import Document, NfeValidation, User
 from app.ocr import IMAGE_MIME_TYPES, extract_text_with_ocr, is_image_ext
 from app.plans import enforce_limit
 from app.schemas import DocumentView
@@ -184,5 +184,7 @@ def delete_document(doc_id: int, user: User = Depends(current_user), db: Session
         raise HTTPException(status_code=403, detail="Somente gestores ou quem enviou podem excluir.")
     (company_dir(row.company_id, "documents") / row.stored_name).unlink(missing_ok=True)
     audit(db, user, "document.deleted", row.original_name)
+    db.execute(update(NfeValidation).where(NfeValidation.company_id == row.company_id, NfeValidation.document_id == row.id)
+               .values(document_id=None))
     db.delete(row)
     db.commit()

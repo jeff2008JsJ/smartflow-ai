@@ -19,6 +19,7 @@ from app.config import settings
 from app.database import get_db
 from app.deps import audit, current_user
 from app.models import Document, User
+from app.nfe_replies import record_validation, serialize_validation
 from app.storage import company_dir
 
 logger = logging.getLogger(__name__)
@@ -521,7 +522,7 @@ def validate_nfe_data(
         cfg_ipi_rate = DEFAULT_IPI_RATE
         cfg_icms_sp = 0.18
         cfg_icms_other = 0.12
-        partner_label = "STA"
+        partner_label = "fornecedor"
         use_rptg = True
 
     checks: list[dict[str, Any]] = []
@@ -542,7 +543,7 @@ def validate_nfe_data(
     elif not _valid_cnpj(em_cnpj):
         add_check("CNPJ Emitente", "error", _fmt_cnpj(em_cnpj), "CNPJ válido", "CNPJ do emitente com dígito verificador inválido.")
     elif workbook_ref and "STAs" in workbook_ref.get("sheets", []) and not sta:
-        add_check("CNPJ Emitente / STA", "warning", _fmt_cnpj(em_cnpj), "Cadastrado na aba STAs", "CNPJ válido, mas não encontrado na aba STAs da planilha.")
+        add_check("CNPJ Emitente", "warning", _fmt_cnpj(em_cnpj), "Cadastrado na aba de parceiros", "CNPJ válido, mas não encontrado na aba de parceiros da planilha.")
     else:
         sta_info = f" ({sta['fantasia']} - Cód. {sta['cod_sta']})" if sta else ""
         add_check("CNPJ Emitente", "ok", f"{_fmt_cnpj(em_cnpj)}{sta_info}", "CNPJ válido", "Emitente identificado corretamente.")
@@ -693,7 +694,7 @@ def validate_nfe_data(
                       f"{len(raw_items) - len(cfop_errors)}/{len(raw_items)} com CFOP {exp_cfop}", exp_cfop,
                       f"CFOP {exp_cfop} correto para {uf}." if not cfop_errors else "Divergência de CFOP: " + "; ".join(cfop_errors[:5]))
 
-    # Cross-check against RPTG workbook items
+    # Conferência dos itens contra a planilha de controle
     expected_items = (workbook_ref or {}).get("expected_items") or {}
     item_diffs: list[str] = []
     all_codes = sorted(set(nf_items_agg.keys()) | set(expected_items.keys()))
@@ -892,8 +893,10 @@ def validate_nfe(payload: ValidateNfeRequest, user: User = Depends(current_user)
             errors=divs,
             source="validação individual",
         )
+    row = record_validation(db, nfe_doc, result, nfe_data)
+    response = serialize_validation(row)
     db.commit()
-    return result
+    return response
 
 
 def _spreadsheet_safe(value: Any) -> Any:
@@ -902,7 +905,7 @@ def _spreadsheet_safe(value: Any) -> Any:
     return value
 
 
-def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Session) -> dict[str, Any]:
+def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Session, *, record: bool = False) -> dict[str, Any]:
     cfg = get_company_config(db, user.company_id)
     if not cfg["enabled_modules"].get("nfe_validator"):
         raise HTTPException(
@@ -980,6 +983,8 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
                 allowed_csts=allowed_csts,
                 nfe_config=cfg["nfe_config"],
             )
+            if record:
+                res = serialize_validation(record_validation(db, nfe_doc, res, nfe_data))
             summary = res["summary"]
             decision = res["decision"]
             if decision == "LIBERAR":
@@ -1079,7 +1084,7 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
 
 @router.post("/validate-batch")
 def validate_nfe_batch(payload: ValidateNfeBatchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return _run_batch_validation(payload, user, db)
+    return _run_batch_validation(payload, user, db, record=True)
 
 
 @router.post("/export-batch")

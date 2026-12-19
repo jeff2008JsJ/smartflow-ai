@@ -179,9 +179,13 @@ def _seed_demo_documents(db: Session, company_id: int, user_id: int) -> None:
 
 def ensure_demo_workspace(db: Session) -> User:
     """Retorna (ou cria) a empresa isolada de demonstração com dados 100% fictícios."""
+    from app.pickups import seed_demo_pickups
+
     user = db.scalar(select(User).where(User.email == DEMO_USER_EMAIL))
     if user:
         _seed_demo_documents(db, user.company_id, user.id)
+        save_company_config(db, user.company_id, enabled_modules={"carrier_pickups": True})
+        seed_demo_pickups(db, user.company_id)
         db.commit()
         db.refresh(user)
         return user
@@ -218,7 +222,8 @@ def ensure_demo_workspace(db: Session) -> User:
             "com os XMLs de exemplo já carregados."
         ),
     }
-    save_company_config(db, company.id, enabled_modules={"nfe_validator": True}, nfe_config=demo_nfe_cfg)
+    save_company_config(db, company.id, enabled_modules={"nfe_validator": True, "carrier_pickups": True}, nfe_config=demo_nfe_cfg)
+    seed_demo_pickups(db, company.id)
 
     today = date.today()
     db.add_all(

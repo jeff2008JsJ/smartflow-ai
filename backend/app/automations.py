@@ -163,11 +163,13 @@ def run_due_automations() -> int:
 async def scheduler_loop() -> None:
     from app.alerts import check_due_process_alerts
     from app.email_inbox import poll_due_inboxes
+    from app.pickups import check_overdue_pickup_alerts
     while True:
         try:
             await run_in_threadpool(run_due_automations)
             await run_in_threadpool(poll_due_inboxes)
             await run_in_threadpool(check_due_process_alerts)
+            await run_in_threadpool(check_overdue_pickup_alerts)
         except Exception:  # noqa: BLE001
             log.exception("Erro no agendador")
         await asyncio.sleep(settings.scheduler_interval_seconds)

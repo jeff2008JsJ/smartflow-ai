@@ -1,11 +1,12 @@
 import React from 'react'
-import { Bot, Workflow, FileSpreadsheet, FileCheck2, Plug, ClipboardList, ChartNoAxesCombined, CircleHelp } from 'lucide-react'
+import { Bot, Workflow, FileSpreadsheet, FileCheck2, Plug, ClipboardList, ChartNoAxesCombined, CircleHelp, Truck } from 'lucide-react'
 import { api, User } from '../api'
 import { useAsync } from '../ui'
 
 export const MODULES = [
   { page: 'Documentos', detail: 'Upload, OCR de imagens/PDFs e validação de planilhas', icon: FileSpreadsheet },
   { page: 'Validador NF-e', detail: 'Conferência fiscal/logística e confronto com planilha de controle', icon: FileCheck2 },
+  { page: 'Coletas e Transportadoras', detail: 'Solicitações, prazos, protocolos e comprovantes de retirada', icon: Truck },
   { page: 'Assistente de IA', detail: 'IA com contexto da empresa, documentos e OCR', icon: Bot },
   { page: 'Processos', detail: 'Responsáveis, prazos e andamento', icon: ClipboardList },
   { page: 'Automações', detail: 'Fluxos manuais e agendados com histórico', icon: Workflow },
@@ -15,7 +16,8 @@ export const MODULES = [
 
 export default function Overview({ user, open, enabledModules = {} }: { user: User; open: (page: string) => void; enabledModules?: Record<string, boolean> }) {
   const { data: s } = useAsync(() => api('/api/v1/reports/summary'))
-  const visibleModules = MODULES.filter(m => m.page !== 'Validador NF-e' || Boolean(enabledModules.nfe_validator))
+  const visibleModules = MODULES.filter(m => (m.page !== 'Validador NF-e' || Boolean(enabledModules.nfe_validator))
+    && (m.page !== 'Coletas e Transportadoras' || Boolean(enabledModules.carrier_pickups)))
   const metric = (label: string, value: React.ReactNode, hint: string) =>
     <div className="metric"><span>{label}</span><strong>{s ? value : '—'}</strong><small>{hint}</small></div>
   return <>

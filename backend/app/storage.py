@@ -10,7 +10,7 @@ from app.config import settings
 @contextmanager
 def stage_company_uploads(company_id: int):
     root = Path(settings.upload_dir)
-    paths = [root / kind / str(company_id) for kind in ("documents", "logos")]
+    paths = [root / kind / str(company_id) for kind in ("documents", "logos", "pickup_proofs")]
     paths = [path for path in paths if path.exists() or path.is_symlink()]
     if not paths:
         yield

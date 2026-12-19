@@ -106,7 +106,8 @@ def delete_company_data(db: Session, company_id: int) -> None:
     for model in (models.PasswordResetToken, models.PlatformAdmin):
         db.execute(delete(model).where(model.user_id.in_(users)))
 
-    for model in (models.AIMessage, models.AlertDeliveryLog, models.AuditLog, models.Automation,
+    for model in (models.PickupEvent, models.CarrierPickup, models.Carrier, models.NfeEmailReply, models.NfeValidation,
+                  models.AIMessage, models.AlertDeliveryLog, models.AuditLog, models.Automation,
                   models.CompanyAlertConfig, models.CompanyBranding, models.CompanyModuleConfig,
                   models.EmailInboxConfig, models.EmailIngestLog, models.Integration,
                   models.Invitation, models.Process, Subscription):

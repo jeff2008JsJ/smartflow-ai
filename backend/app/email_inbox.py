@@ -26,6 +26,7 @@ from app.nfe import (
     extract_nfe_structured,
     validate_nfe_data,
 )
+from app.nfe_replies import record_validation
 from app.ocr import IMAGE_MIME_TYPES
 from app.plans import enforce_limit
 from app.storage import company_dir
@@ -233,7 +234,9 @@ def _ingest_message(
                     )
                     wb_ref = _load_workbook_reference(wb_bytes, str(nfe_data.get("emitter_cnpj") or ""), months)
                 res = validate_nfe_data(nfe_data, workbook_ref=wb_ref, nfe_config=company_mod["nfe_config"])
+                row = record_validation(db, doc, res, nfe_data)
                 nfe_results.append({
+                    "validation_id": row.id,
                     "document_id": doc.id,
                     "filename": clean_name,
                     "decision": res["decision"],

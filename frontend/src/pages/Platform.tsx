@@ -26,7 +26,7 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
     e.preventDefault(); setError('')
     try {
       await api(`/api/v1/platform/companies/${editing.id}/subscription`, { method: 'PUT', json: { plan: editing.plan, status: editing.status, current_period_end: editing.current_period_end || null, notes: editing.notes } })
-      await api(`/api/v1/platform/companies/${editing.id}/modules`, { method: 'PUT', json: { enabled_modules: { nfe_validator: Boolean(editing.nfe_validator) } } })
+      await api(`/api/v1/platform/companies/${editing.id}/modules`, { method: 'PUT', json: { enabled_modules: { nfe_validator: Boolean(editing.nfe_validator), carrier_pickups: Boolean(editing.carrier_pickups) } } })
       setEditing(null); list.reload(); onModulesChanged?.()
     }
     catch (err: any) { setError(err.message) }
@@ -77,9 +77,10 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
       {list.data.map(c => <tr key={c.id}><td><strong><Building2 size={14} /> {c.name}</strong>{c.notes && <small className="muted block">{c.notes}</small>}</td><td>{c.plan_name}</td>
         <td>{c.billing_provider === 'asaas' ? <Badge tone="info">Asaas (R$)</Badge> : c.billing_provider === 'stripe' ? <Badge tone="info">Stripe</Badge> : <Badge>Manual</Badge>}</td>
         <td><Badge tone={STATUS[c.status][1]}>{STATUS[c.status][0]}</Badge></td>
-        <td>{c.enabled_modules?.nfe_validator ? <Badge tone="info">Validador NF-e</Badge> : <Badge>Padrão</Badge>}</td>
+        <td>{c.enabled_modules?.nfe_validator && <Badge tone="info">Validador NF-e</Badge>}{c.enabled_modules?.carrier_pickups && <Badge tone="info">Coletas e Transportadoras</Badge>}
+          {!c.enabled_modules?.nfe_validator && !c.enabled_modules?.carrier_pickups && <Badge>Padrão</Badge>}</td>
         <td>{c.usage.users}/{c.limits.users ?? '∞'}</td><td>{c.usage.automations}/{c.limits.automations ?? '∞'}</td><td>{c.usage.documents}/{c.limits.documents ?? '∞'}</td><td>{c.usage.ai_messages_month}/{c.limits.ai_messages_month ?? '∞'}</td>
-        <td>{fmtDate(c.created_at)}</td><td className="row-actions"><button className="icon-button" title="Editar assinatura e módulos" onClick={() => { setError(''); setEditing({ ...c, current_period_end: c.current_period_end ?? '', nfe_validator: Boolean(c.enabled_modules?.nfe_validator) }) }}><Pencil size={16} /></button>
+        <td>{fmtDate(c.created_at)}</td><td className="row-actions"><button className="icon-button" title="Editar assinatura e módulos" onClick={() => { setError(''); setEditing({ ...c, current_period_end: c.current_period_end ?? '', nfe_validator: Boolean(c.enabled_modules?.nfe_validator), carrier_pickups: Boolean(c.enabled_modules?.carrier_pickups) }) }}><Pencil size={16} /></button>
           {c.can_delete && <button className="icon-button danger" title="Excluir empresa" aria-label={`Excluir empresa ${c.name}`} onClick={() => { setError(''); setConfirmation(''); setDeleting(c) }}><Trash2 size={16} /></button>}
         </td></tr>)}
     </tbody></table></div>}
@@ -100,6 +101,10 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
       <label className="cookie-row" style={{ marginBottom: 12 }}>
         <div><strong>Módulo Validador de NF-e</strong><span>Exibe a aba Validador NF-e para esta empresa (cada cliente configura suas próprias regras fiscais em Configurações &gt; Módulos).</span></div>
         <input type="checkbox" checked={Boolean(editing.nfe_validator)} onChange={e => setEditing({ ...editing, nfe_validator: e.target.checked })} />
+      </label>
+      <label className="cookie-row" style={{ marginBottom: 12 }}>
+        <div><strong>Módulo Coletas e Transportadoras</strong><span>Exibe a aba para cadastro e acompanhamento de coletas desta empresa.</span></div>
+        <input type="checkbox" checked={Boolean(editing.carrier_pickups)} onChange={e => setEditing({ ...editing, carrier_pickups: e.target.checked })} />
       </label>
       {editing.status === 'suspended' && <p className="login-note">Usuários de empresas suspensas não conseguem usar os módulos até a reativação.</p>}
       <Alert>{error}</Alert>

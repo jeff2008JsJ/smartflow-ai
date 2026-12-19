@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
 import { CheckCircle2, Copy, Download, FileCheck2, FileSpreadsheet, Layers, Upload, XCircle } from 'lucide-react'
-import { api, downloadPost, upload } from '../api'
+import { api, downloadPost, fmtDateTime, upload } from '../api'
 import { Alert, Badge, Loading, PageHead, useAsync } from '../ui'
 
 type Doc = { id: number; original_name: string; created_at: string }
@@ -11,6 +11,9 @@ type ItemRow = {
   ncm: string; cst: string; cfop: string; status: 'ok' | 'error'
 }
 type ValidationResult = {
+  validation_id?: number
+  reply_status?: ReplyStatus
+  replies?: Reply[]
   decision: 'LIBERAR' | 'CORRIGIR_STA'
   errors_count: number
   warnings_count: number
@@ -19,6 +22,11 @@ type ValidationResult = {
   items_comparison: ItemRow[]
   sta_message: string
 }
+type ReplyStatus = 'pending' | 'correction_sent' | 'released'
+type Reply = { id: number; action: 'correction' | 'approval'; recipients: string[]; subject: string; delivery: string; created_at: string }
+type Recent = { id: number; filename: string; created_at: string; status: ReplyStatus }
+const replyStatus: Record<ReplyStatus, string> = { pending: 'Pendente', correction_sent: 'Divergências enviadas', released: 'Liberada' }
+const replyDelivery: Record<string, string> = { sent: 'Enviado via SMTP', manual: 'Preparado para envio manual', failed: 'Falha no envio', partial: 'Envio parcial' }
 type BatchItem = {
   document_id: number
   document_name: string
@@ -55,9 +63,56 @@ const fmtBrl = (v: number | null | undefined) => (v == null ? '—' : v.toLocale
 const isPdfOrImg = (name: string) => /\.(pdf|xml|png|jpe?g|webp|bmp|tiff?)$/i.test(name)
 const isWorkbook = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
 
-export default function NfeValidator() {
+function ValidationActions({ result, onReply, onPickupCreated }: { result: ValidationResult; onReply: () => void; onPickupCreated?: (id: number) => void }) {
+  const [status, setStatus] = useState(result.reply_status ?? 'pending')
+  const [replies, setReplies] = useState(result.replies ?? [])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [mailto, setMailto] = useState('')
+  const approved = result.decision === 'LIBERAR'
+  async function send() {
+    setBusy(true); setError(''); setMailto('')
+    try {
+      const data = await api<{ reply: Reply; reply_status: ReplyStatus; mailto: string | null }>(
+        `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`, { method: 'POST' })
+      setReplies(previous => [data.reply, ...previous])
+      setStatus(data.reply_status)
+      setMailto(data.mailto ?? '')
+      onReply()
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  async function createPickup() {
+    setBusy(true); setError('')
+    try {
+      const pickup = await api<{ id: number }>(`/api/v1/pickups/from-nfe/${result.validation_id}`, { method: 'POST' })
+      onPickupCreated?.(pickup.id)
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  return <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+    <div className="module-title"><h3>Resposta ao emissor</h3><Badge tone={status === 'pending' ? 'warning' : 'success'}>{replyStatus[status]}</Badge></div>
+    <div className="row-actions" style={{ flexWrap: 'wrap' }}>
+      <button className="primary-action" type="button" disabled={busy || status !== 'pending'} onClick={send}>
+        {approved ? 'Autorizar emissão na SEFAZ' : 'Enviar divergências para correção'}
+      </button>
+      {approved && onPickupCreated && <button className="secondary-action" type="button" disabled={busy} onClick={createPickup}>Criar coleta</button>}
+      {mailto && <a className="secondary-action" href={mailto}>Abrir no aplicativo de e-mail</a>}
+    </div>
+    <Alert>{error}</Alert>
+    <h4 className="sub-title">Histórico de envios</h4>
+    {replies.length ? <ul>{replies.map(reply => <li key={reply.id}>
+      <strong>{replyDelivery[reply.delivery]}</strong> · {fmtDateTime(reply.created_at)} · {reply.subject} — {reply.recipients.join(', ')}
+    </li>)}</ul> : <p className="muted">Nenhum envio registrado para esta validação.</p>}
+    {mailto && <p className="muted">A plataforma não confirma envios feitos no aplicativo de e-mail.</p>}
+  </div>
+}
+
+export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (id: number) => void }) {
   const docs = useAsync<Doc[]>(() => api('/api/v1/documents'))
   const modCfg = useAsync<any>(() => api('/api/v1/company/modules'))
+  const recent = useAsync<Recent[]>(() => api('/api/v1/nfe/validations'))
+  const [historyVersion, setHistoryVersion] = useState(0)
   const [mode, setMode] = useState<'single' | 'batch'>('single')
   const [nfeDocId, setNfeDocId] = useState<number | ''>('')
   const [selectedBatchIds, setSelectedBatchIds] = useState<number[]>([])
@@ -149,6 +204,7 @@ export default function NfeValidator() {
         },
       })
       setResult(data)
+      recent.reload()
     } catch (err: any) { setError(err.message) }
     finally { setBusy(false) }
   }
@@ -162,6 +218,7 @@ export default function NfeValidator() {
         json: batchPayload(),
       })
       setBatchResult(data)
+      recent.reload()
     } catch (err: any) { setError(err.message) }
     finally { setBusy(false) }
   }
@@ -185,6 +242,15 @@ export default function NfeValidator() {
     await navigator.clipboard.writeText(msg).catch(() => undefined)
     setCopied(true)
     setTimeout(() => setCopied(false), 2500)
+  }
+
+  async function openValidation(id: number) {
+    setBusy(true); setError('')
+    try {
+      const data = await api<ValidationResult>(`/api/v1/nfe/validations/${id}`)
+      setResult(data); setMode('single'); setHistoryVersion(version => version + 1)
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
   }
 
   function renderSingleDetails(res: ValidationResult) {
@@ -212,6 +278,7 @@ export default function NfeValidator() {
         </div>
       </div>
 
+      {res.validation_id != null && <ValidationActions key={`${res.validation_id}-${historyVersion}`} result={res} onReply={recent.reload} onPickupCreated={onPickupCreated} />}
       <div className="table-card" style={{ marginBottom: 16 }}>
         <table>
           <thead><tr><th>Verificação</th><th>Status</th><th>Encontrado na NF</th><th>Esperado</th><th>Detalhe</th></tr></thead>
@@ -284,6 +351,14 @@ export default function NfeValidator() {
       </button>
     </div>
 
+    {Array.isArray(recent.data) && recent.data.length > 0 && <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+      <label className="field-label" htmlFor="recent-validations">Validações recentes</label>
+      <select id="recent-validations" className="settings-input" disabled={busy} value={mode === 'single' ? result?.validation_id ?? '' : ''}
+        onChange={event => { if (event.target.value) openValidation(Number(event.target.value)) }}>
+        <option value="">Selecione para consultar o resultado e o histórico de envios...</option>
+        {recent.data.map(row => <option key={row.id} value={row.id}>{row.filename} · {fmtDateTime(row.created_at)} · {replyStatus[row.status]}</option>)}
+      </select>
+    </div>}
     <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
       {mode === 'single' ? (
         <div className="form-row">

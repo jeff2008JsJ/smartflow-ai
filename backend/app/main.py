@@ -3,7 +3,7 @@ import contextlib
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect, select, text
+from sqlalchemy import Boolean, inspect, select, text
 from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app import models  # noqa: F401 - registra os modelos SQLAlchemy
@@ -18,6 +18,8 @@ from app.documents import router as documents_router
 from app.email_inbox import router as email_inbox_router
 from app.integrations import router as integrations_router
 from app.nfe import router as nfe_router
+from app.nfe_replies import router as nfe_replies_router
+from app.pickups import public_router as public_pickups_router, router as pickups_router
 from app.platform import router as platform_router
 from app.processes import router as processes_router
 from app.reports import router as reports_router
@@ -44,6 +46,13 @@ def upgrade_existing_data() -> None:
         if col not in sub_cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE subscriptions ADD COLUMN {col} VARCHAR({col_len}) NOT NULL DEFAULT ''"))
+    alert_cols = {c["name"] for c in insp.get_columns("company_alert_configs")}
+    bool_type = Boolean().compile(dialect=engine.dialect)
+    for name, definition in (("notify_pickup_overdue", f"{bool_type} NOT NULL DEFAULT TRUE"),
+                             ("pickup_sla_hours", "INTEGER NOT NULL DEFAULT 24")):
+        if name not in alert_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE company_alert_configs ADD COLUMN {name} {definition}"))
     with SessionLocal() as db:
         if not db.scalar(select(PlatformAdmin.id)):
             first = db.scalar(select(User).where(User.role == "admin").order_by(User.id))
@@ -92,7 +101,8 @@ async def security_headers(request: Request, call_next):
 
 
 for r in (auth_router, alerts_router, branding_router, users_router, processes_router, integrations_router, automations_router,
-          documents_router, email_inbox_router, assistant_router, nfe_router, reports_router, platform_router, billing_router):
+          documents_router, email_inbox_router, assistant_router, nfe_router, nfe_replies_router, pickups_router, reports_router,
+          public_pickups_router, platform_router, billing_router):
     app.include_router(r)
 
 

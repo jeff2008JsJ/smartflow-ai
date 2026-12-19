@@ -5,9 +5,19 @@ from app.models import CompanyModuleConfig, utcnow
 
 DEFAULT_ENABLED_MODULES: dict[str, bool] = {
     "nfe_validator": False,
+    "carrier_pickups": False,
+}
+
+NFE_EMAIL_DEFAULTS = {
+    "reply_recipients": "",
+    "correction_subject": "Solicitação de correção — NF-e {nf_number}",
+    "correction_body": "Olá, {partner},\n\nIdentificamos as divergências abaixo na NF-e {nf_number}. Por favor, corrija e reenvie para conferência:\n\n{divergences}\n\nObrigado,\n{company}",
+    "approval_subject": "Emissão autorizada — NF-e {nf_number}",
+    "approval_body": "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}",
 }
 
 DEFAULT_NFE_CONFIG: dict[str, Any] = {
+    **NFE_EMAIL_DEFAULTS,
     "validator_title": "Validador de NF-e",
     "workbook_label": "Planilha de controle",
     "custom_instructions": "",
@@ -24,8 +34,8 @@ DEFAULT_NFE_CONFIG: dict[str, Any] = {
 }
 
 RPTG_NFE_PRESET: dict[str, Any] = {
-    "validator_title": "Validador de NF-e (RPTG)",
-    "workbook_label": "Planilha de controle RPTG",
+    "validator_title": "Validador de NF-e",
+    "workbook_label": "Planilha de controle",
     "custom_instructions": "",
     "recipient_cnpj": "",
     "allowed_ncms": ["84189900"],
@@ -35,7 +45,7 @@ RPTG_NFE_PRESET: dict[str, Any] = {
     "icms_sp_rate": 18.0,
     "icms_other_rate": 12.0,
     "require_volumes_weight": True,
-    "partner_label": "STA",
+    "partner_label": "fornecedor",
     "use_rptg_workbook": True,
 }
 
@@ -80,6 +90,10 @@ def _merge_nfe_config(raw: dict | None) -> dict[str, Any]:
                     merged[num_key] = None
     if "partner_label" in raw and raw["partner_label"]:
         merged["partner_label"] = str(raw["partner_label"]).strip()[:40] or "fornecedor"
+    for key, default in NFE_EMAIL_DEFAULTS.items():
+        if isinstance(raw.get(key), str):
+            limit = 1000 if key == "reply_recipients" else 240 if key.endswith("_subject") else 4000
+            merged[key] = raw[key].strip()[:limit] or default
     return merged
 
 

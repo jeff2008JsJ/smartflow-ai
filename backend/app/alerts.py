@@ -40,6 +40,8 @@ class AlertConfigIn(BaseModel):
     notify_nfe_divergence: bool = True
     notify_process_overdue: bool = True
     notify_process_due_soon: bool = True
+    notify_pickup_overdue: bool = True
+    pickup_sla_hours: int = Field(default=24, ge=1, le=720)
     due_soon_days: int = Field(default=2, ge=1, le=30)
 
 
@@ -79,6 +81,8 @@ def _serialize_config(row: CompanyAlertConfig) -> dict:
         "notify_nfe_divergence": row.notify_nfe_divergence,
         "notify_process_overdue": row.notify_process_overdue,
         "notify_process_due_soon": row.notify_process_due_soon,
+        "notify_pickup_overdue": row.notify_pickup_overdue,
+        "pickup_sla_hours": row.pickup_sla_hours,
         "due_soon_days": row.due_soon_days,
         "smtp_configured": settings.smtp_configured,
         "allow_private_webhooks": settings.allow_private_webhooks,
@@ -385,6 +389,8 @@ def update_alert_config(
     row.notify_nfe_divergence = payload.notify_nfe_divergence
     row.notify_process_overdue = payload.notify_process_overdue
     row.notify_process_due_soon = payload.notify_process_due_soon
+    row.notify_pickup_overdue = payload.notify_pickup_overdue
+    row.pickup_sla_hours = payload.pickup_sla_hours
     row.due_soon_days = payload.due_soon_days
     row.updated_at = utcnow()
     audit(db, user, "alerts.config_updated", f"enabled={row.enabled} email={row.email_enabled} whatsapp={row.whatsapp_enabled}")

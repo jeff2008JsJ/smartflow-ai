@@ -53,6 +53,13 @@ Depois reinicie: `docker compose up -d api`. A chave fica somente no servidor.
 - **Stripe (cobrança automática):** preencha `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO` e `STRIPE_PRICE_ENTERPRISE`, e aponte o webhook no painel do Stripe para `https://seu-dominio/api/v1/billing/webhook` (eventos: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`).
 - **Migrações Alembic:** dentro de `backend/`, execute `alembic upgrade head` (ou `docker compose exec api alembic upgrade head`).
 
+### NF-e e coletas
+
+- **Respostas de NF-e:** em **Configurações > Módulos**, informe os destinatários e personalize os modelos. No resultado da validação, a ação correspondente envia as divergências para correção ou informa ao emissor que pode emitir na SEFAZ. O SmartFlow não emite a nota. Os envios ficam no histórico da validação; sem SMTP, é possível abrir a mensagem no aplicativo de e-mail (envio manual não confirmado pela plataforma).
+- **Coletas e Transportadoras:** nas novas empresas, ative o módulo em **Administração SaaS**. Cadastre as transportadoras e acompanhe coletas ou crie um rascunho diretamente de uma NF-e sem divergências. Registre o protocolo, a evolução, contatos e comprovantes; exporte atrasos em Excel ou CSV.
+- **Prazo de acompanhamento:** em **Configurações > Alertas**, ajuste o prazo em horas para destacar solicitações sem protocolo ou confirmação e coletas sem mudança de status após a confirmação (padrão: 24 h). Essas ocorrências e as retiradas fora da data prevista usam os canais de aviso já configurados.
+- **Compartilhamento:** o histórico da coleta exibe um protocolo interno e dois links sem login, revogáveis separadamente. O emissor pode acompanhar o status, as datas e o histórico público; apenas quem tem o link privado da transportadora pode registrar protocolo, avançar o status e anexar comprovante. Configure `PUBLIC_APP_URL` para que as cobranças por e-mail incluam links válidos.
+
 ## Publicar em produção
 
 Requisitos: um servidor Linux com Docker (VPS, por exemplo) e um domínio apontando para ele.

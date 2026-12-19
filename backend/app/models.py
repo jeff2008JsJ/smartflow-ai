@@ -1,5 +1,5 @@
 from datetime import date, datetime, timezone
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
@@ -198,6 +198,78 @@ class CompanyModuleConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class NfeValidation(Base):
+    __tablename__ = "nfe_validations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    result: Mapped[dict] = mapped_column(JSON, nullable=False)
+    pickup_data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False)
+    created_at: Mapped[datetime] = Created()
+
+
+class NfeEmailReply(Base):
+    __tablename__ = "nfe_email_replies"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    validation_id: Mapped[int] = mapped_column(ForeignKey("nfe_validations.id", ondelete="CASCADE"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    recipients: Mapped[list] = mapped_column(JSON, nullable=False)
+    subject: Mapped[str] = mapped_column(String(240), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    delivery: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = Created()
+
+
+class Carrier(Base):
+    __tablename__ = "carriers"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    cnpj: Mapped[str] = mapped_column(String(20), nullable=False)
+    contact: Mapped[str] = mapped_column(String(120), nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    phone: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class CarrierPickup(Base):
+    __tablename__ = "carrier_pickups"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    carrier_id: Mapped[int | None] = mapped_column(ForeignKey("carriers.id", ondelete="SET NULL"), nullable=True)
+    validation_id: Mapped[int | None] = mapped_column(ForeignKey("nfe_validations.id", ondelete="SET NULL"), nullable=True, unique=True)
+    reference: Mapped[str] = mapped_column(String(240), nullable=False)
+    origin: Mapped[str] = mapped_column(String(240), nullable=False)
+    destination: Mapped[str] = mapped_column(String(240), nullable=False)
+    volumes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    requested_on: Mapped[date] = mapped_column(Date, nullable=False)
+    expected_on: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    collected_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    protocol: Mapped[str] = mapped_column(String(120), nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    status_changed_at: Mapped[datetime] = Created()
+    tracking_token: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    carrier_token: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    created_at: Mapped[datetime] = Created()
+
+
+class PickupEvent(Base):
+    __tablename__ = "pickup_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    pickup_id: Mapped[int] = mapped_column(ForeignKey("carrier_pickups.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False)
+    public_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    proof_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    stored_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = Created()
+
+
 class EmailInboxConfig(Base):
     __tablename__ = "email_inbox_configs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -252,6 +324,8 @@ class CompanyAlertConfig(Base):
     notify_nfe_divergence: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_process_overdue: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_process_due_soon: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_pickup_overdue: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    pickup_sla_hours: Mapped[int] = mapped_column(Integer, default=24, nullable=False)
     due_soon_days: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -269,4 +343,3 @@ class AlertDeliveryLog(Base):
     status: Mapped[str] = mapped_column(String(20), default="sent", nullable=False)
     detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     created_at: Mapped[datetime] = Created()
-
