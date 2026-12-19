@@ -162,13 +162,13 @@ def test_danfe_fallback_triggers_when_only_a_validation_field_is_missing(monkeyp
 def test_partial_danfe_keeps_parsed_items_and_checks_unrecognized_rows(monkeypatch, configured):
     text = _layout().replace(
         "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
-        "ZZ/01 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00",
+        "ZZ/01 Item fictício 99999999 000 5949 PC 1,00 10,00 10,00",
     )
     doc = Document(stored_name="exemplo.pdf", extracted_text=text)
     monkeypatch.setattr(type(nfe.settings), "assistant_configured", configured)
 
     def model(system, messages):
-        assert '["ZZ/01"]' in system
+        assert '"code": "ZZ/01"' in messages[0]["content"]
         return ('{"items":[{"code":"ABC-4","total_value":100},'
                 '{"code":"ZZ/01","ncm":"99999999","cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}')
 
@@ -199,6 +199,24 @@ def test_danfe_does_not_clear_pending_item_without_cfop(monkeypatch):
     assert [item["code"] for item in parsed["items"]] == ["ABC-4"]
     result = nfe.validate_nfe_data(parsed)
     assert any(check["field"] == "Leitura dos itens do DANFE" and check["status"] == "error" for check in result["checks"])
+
+
+def test_danfe_recovery_matches_the_pending_occurrence_of_a_repeated_code(monkeypatch):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "ABC-4 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", lambda *_: (
+        '{"items":['
+        '{"code":"ABC-4","ncm":"85011019","cst":"0900","cfop":"5949","qty":2,"unit_value":5,"total_value":10},'
+        '{"code":"ABC-4","ncm":"85011019","cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}'
+    ))
+
+    result = nfe.extract_nfe_document(doc, _pdf(text))
+    assert [(item["code"], item["qty"]) for item in result["items"]] == [("ABC-4", 2), ("ABC-4", 1)]
+    assert result["pending_danfe_items"] == []
 
 
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):

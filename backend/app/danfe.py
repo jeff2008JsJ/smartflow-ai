@@ -12,6 +12,7 @@ _ITEM = re.compile(
     r"(?:(?P<ncm>\d{8})\s+)?(?:(?P<cst>\d{2,4})\s+)?"
     r"(?P<cfop>\d{4})\s+\S+\s+(?P<values>" + _NUMBER + r"(?:\s+" + _NUMBER + r"){2,8})\s*$"
 )
+_COMPACT_ITEM = re.compile(_ITEM.pattern.replace(" {2,}", r"\s+").replace(r"\s+\S+\s+", r"\s+[A-Za-z][A-Za-z0-9./-]*\s+"))
 _RECIPIENT = r"destinatario\s*/\s*remetente\s*"
 _TAX = r"calculo\s+dos?\s+impostos?\s*"
 _CARRIER = r"transportador(?:a)?\s*/\s*volumes\s+transportados\s*"
@@ -61,8 +62,8 @@ def _date(value: str, fmt: str) -> str:
     return parsed.isoformat() if "%H" in fmt else parsed.date().isoformat()
 
 
-def _item(line: str) -> dict[str, Any] | None:
-    match = _ITEM.fullmatch(line)
+def _item(line: str, pattern: re.Pattern[str] = _ITEM) -> dict[str, Any] | None:
+    match = pattern.fullmatch(line)
     if not match:
         return None
     item = {field: match[field] or "" for field in ("code", "description", "ncm", "cst", "cfop")}
@@ -83,14 +84,16 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
     carrier = _section(lines, _CARRIER, _PRODUCTS, _ADDITIONAL)
     products = [line for page in pages for line in _section(page, _PRODUCTS, _ADDITIONAL)]
     items = []
-    unparsed_item_codes = []
+    pending_items = []
     for line in products:
         if item := _item(line):
             items.append(item)
+        elif item := _item(line, _COMPACT_ITEM):
+            pending_items.append(item)
         else:
             columns = line.split()
             if len(columns) >= 5 and all(re.fullmatch(_NUMBER, value) for value in columns[-3:]):
-                unparsed_item_codes.append(columns[0].upper())
+                pending_items.append({"code": columns[0]})
     header = lines[:next((i for i, line in enumerate(lines)
                          if any(re.fullmatch(label, _fold(line).strip())
                                 for label in (_RECIPIENT, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL))), len(lines))]
@@ -146,5 +149,5 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
         "invoice_total": _number(_field(tax, r"valor total da (?:nota|nf-e)")),
         "complementary_info": "\n".join(_section(lines, _ADDITIONAL)),
         "items": items,
-        "unparsed_item_codes": unparsed_item_codes,
+        "pending_danfe_items": pending_items,
     }
