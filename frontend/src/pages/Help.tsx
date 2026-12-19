@@ -1,6 +1,6 @@
 import React, { FormEvent, useState } from 'react'
 import { ArrowRight, BookOpen, CheckCircle2, FileText, Lightbulb, Search, ShieldCheck } from 'lucide-react'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { ALL_GUIDES_ORDER, MODULE_GUIDES, QUICK_START } from '../guide'
 import type { LegalDocKind } from '../components/LegalDocs'
 import { Alert, Badge, Field, PageHead } from '../ui'
@@ -24,8 +24,9 @@ function DiagnosticsPanel() {
     setResult(undefined)
     try {
       setResult(await api<Diagnostic>('/api/v1/diagnostics', { method: 'POST', json: { problem: problem.trim() } }))
-    } catch {
-      setError('Não foi possível consultar o diagnóstico agora. Tente novamente em instantes.')
+    } catch (error) {
+      setError(error instanceof ApiError && error.status === 402 ? error.message
+        : 'Não foi possível consultar o diagnóstico agora. Tente novamente em instantes.')
     } finally {
       setLoading(false)
     }

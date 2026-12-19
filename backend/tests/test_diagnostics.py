@@ -6,7 +6,8 @@ import pytest
 from app import diagnostics
 from app.database import SessionLocal
 from app.models import AlertDeliveryLog, EmailIngestLog
-from tests.conftest import invite_user
+from app.plans import PLANS, usage
+from tests.conftest import auth, invite_user
 
 
 @pytest.mark.parametrize("mode", ["ai", "disabled", "provider_error"])
@@ -58,3 +59,24 @@ def test_diagnostics_are_admin_only_tenant_scoped_and_use_safe_facts(client, ten
         assert all("private-" not in call for call in calls)
     else:
         assert not calls
+
+
+def test_demo_diagnostics_consume_the_chat_quota_without_storing_history(client, owner, monkeypatch):
+    demo = client.post("/api/v1/auth/demo-login").json()
+    assert demo["user"]["role"] == "admin" and demo["user"]["is_demo"]
+    headers = auth(demo["access_token"])
+    monkeypatch.setitem(PLANS["pro"]["limits"], "ai_messages_month", 1)
+    monkeypatch.setattr(type(diagnostics.settings), "assistant_configured", True)
+    calls = []
+
+    def model(*args):
+        calls.append(args)
+        raise diagnostics.ProviderError("unavailable")
+
+    monkeypatch.setattr(diagnostics, "call_model", model)
+    assert client.post("/api/v1/diagnostics", headers=headers, json={}).json()["mode"] == "basic"
+    assert client.post("/api/v1/diagnostics", headers=headers, json={}).status_code == 402
+    assert len(calls) == 1
+    assert client.get("/api/v1/assistant/history", headers=headers).json() == []
+    with SessionLocal() as db:
+        assert usage(db, demo["user"]["company_id"])["ai_messages_month"] == 1

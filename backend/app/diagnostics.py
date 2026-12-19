@@ -14,8 +14,9 @@ from app.company_modules import get_company_config
 from app.config import settings
 from app.database import get_db
 from app.deps import require_role
-from app.models import AlertDeliveryLog, AutomationRun, EmailInboxConfig, EmailIngestLog, User
+from app.models import AIMessage, AlertDeliveryLog, AutomationRun, EmailInboxConfig, EmailIngestLog, User
 from app.nfe import _valid_cnpj
+from app.plans import enforce_limit
 
 router = APIRouter(prefix="/api/v1/diagnostics", tags=["Diagnóstico"])
 
@@ -121,6 +122,10 @@ def diagnose(payload: DiagnosticRequest, user: User = Depends(require_role("admi
     checks.sort(key=lambda item: (item.id not in topics, item.status != "warning"))
     answer = ""
     if settings.assistant_configured:
+        enforce_limit(db, user.company, "ai_messages_month")
+        # An anonymized user entry consumes quota without appearing in chat history.
+        db.add(AIMessage(company_id=user.company_id, role="user", content=""))
+        db.commit()
         facts = {"topicos": topics, "verificacoes": [item.model_dump() for item in checks]}
         try:
             answer = call_model(SYSTEM, [{"role": "user", "content": json.dumps(facts, ensure_ascii=False)}]).strip()[:3500]
