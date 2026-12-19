@@ -125,6 +125,25 @@ def test_off_pattern_danfe_without_fiscal_sections_uses_ai(monkeypatch):
     assert result["items"] == [{"code": "A"}]
 
 
+@pytest.mark.parametrize(("label", "field", "value"), [
+    ("PESO BRUTO (Kg)", "gross_weight", "4.5"),
+    ("FRETE POR CONTA", "freight_mode", '"1 - Destinatário"'),
+    ("VALOR DO ICMS", "icms_total", "0"),
+])
+def test_danfe_fallback_triggers_when_only_a_validation_field_is_missing(monkeypatch, label, field, value):
+    text = _layout().replace(label, "ALT".ljust(len(label)), 1)
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+
+    def model(system, messages):
+        assert field in system.rsplit(": ", 1)[1].split(", ")
+        return '{' + f'"{field}":{value}' + '}'
+
+    monkeypatch.setattr(nfe, "call_model", model)
+    result = nfe.extract_nfe_document(doc, _pdf(text))
+    assert result["ai_extracted_fields"] == [field]
+
+
 @pytest.mark.parametrize("configured", [False, True])
 def test_partial_danfe_keeps_parsed_items_and_checks_unrecognized_rows(monkeypatch, configured):
     text = _layout().replace(

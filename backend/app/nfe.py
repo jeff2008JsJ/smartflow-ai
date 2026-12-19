@@ -107,7 +107,8 @@ _DANFE_NUMBER_FIELDS = {
 }
 _DANFE_TRIGGER_FIELDS = {
     "nf_number", "series", "issue_date", "emitter_cnpj", "recipient_cnpj",
-    "natureza_operacao", "products_total", "invoice_total", "items",
+    "natureza_operacao", "carrier_name", "freight_mode", "volumes_qty", "gross_weight", "net_weight",
+    "products_total", "invoice_total", "ipi_total", "icms_base", "icms_total", "items",
 }
 _DANFE_ITEM_TEXT = {"code", "description", "ncm", "cst", "cfop"}
 _DANFE_ITEM_NUMBERS = {"qty", "unit_value", "total_value", "icms_rate", "icms_value", "ipi_rate", "ipi_value"}
