@@ -233,6 +233,17 @@ def test_danfe_description_continuation_with_numbers_is_not_a_pending_item(monke
     assert parsed["pending_danfe_items"] == []
 
 
+@pytest.mark.parametrize("unit", ["M²", "M³", "µm"])
+def test_danfe_recognizes_compact_items_with_unicode_units(unit):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        f"ZZ/01 Item fictício 85011019 000 5949 {unit} 1,00 10,00 10,00",
+    )
+    parsed = parse_danfe_layout(text)
+    assert [item["code"] for item in parsed["items"]] == ["ABC-4"]
+    assert [item["code"] for item in parsed["pending_danfe_items"]] == ["ZZ/01"]
+
+
 def test_danfe_with_zero_parsed_rows_can_recover_items_beyond_known_hints(monkeypatch):
     text = _layout().replace(
         "ABC-4        Peça fictícia             85011019   0900  5949  UN  2,00  5,00  10,00",

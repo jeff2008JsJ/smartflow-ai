@@ -12,7 +12,7 @@ _ITEM = re.compile(
     r"(?:(?P<ncm>\d{8})\s+)?(?:(?P<cst>\d{2,4})\s+)?"
     r"(?P<cfop>\d{4})\s+\S+\s+(?P<values>" + _NUMBER + r"(?:\s+" + _NUMBER + r"){2,8})\s*$"
 )
-_COMPACT_ITEM = re.compile(_ITEM.pattern.replace(" {2,}", r"\s+").replace(r"\s+\S+\s+", r"\s+[A-Za-z][A-Za-z0-9./-]*\s+"))
+_COMPACT_ITEM = re.compile(_ITEM.pattern.replace(" {2,}", r"\s+").replace(r"\s+\S+\s+", r"\s+[^\W\d_]\S*\s+"))
 _RECIPIENT = r"destinatario\s*/\s*remetente\s*"
 _TAX = r"calculo\s+dos?\s+impostos?\s*"
 _CARRIER = r"transportador(?:a)?\s*/\s*volumes\s+transportados\s*"
