@@ -244,6 +244,25 @@ def test_danfe_recognizes_compact_items_with_unicode_units(unit):
     assert [item["code"] for item in parsed["pending_danfe_items"]] == ["ZZ/01"]
 
 
+def test_danfe_large_pending_list_does_not_limit_model_to_early_rows(monkeypatch):
+    compact_rows = "\n".join(f"P-{index:03} Peça fictícia 85011019 000 5949 UN 1,00 10,00 10,00" for index in range(100))
+    text = _layout().replace("DADOS ADICIONAIS", compact_rows + "\nDADOS ADICIONAIS")
+    parsed = parse_danfe_layout(text)
+    assert len(parsed["pending_danfe_items"]) == 100
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+
+    def model(system, messages):
+        assert "apenas as linhas indicadas" not in system
+        assert "P-099" in messages[0]["content"]
+        return ('{"items":[{"code":"P-099","ncm":"85011019","cst":"000",'
+                '"cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}')
+
+    monkeypatch.setattr(nfe, "call_model", model)
+    result = nfe._fill_danfe_missing(parsed, text)
+    assert result["items"][-1]["code"] == "P-099"
+    assert len(result["pending_danfe_items"]) == 99
+
+
 def test_danfe_with_zero_parsed_rows_can_recover_items_beyond_known_hints(monkeypatch):
     text = _layout().replace(
         "ABC-4        Peça fictícia             85011019   0900  5949  UN  2,00  5,00  10,00",

@@ -447,8 +447,12 @@ def _fill_danfe_missing(parsed: dict, text: str) -> dict:
     )
     content = text[:30000]
     if parsed_items and pending_items:
-        system += "\nEm items, retorne apenas as linhas indicadas como pendentes no início do texto."
-        content = "Linhas pendentes:\n" + json.dumps(pending_items)[:10000] + "\nTexto do DANFE:\n" + content
+        hints = json.dumps(pending_items)
+        if len(hints) <= 10000:
+            system += "\nEm items, retorne apenas as linhas indicadas como pendentes no início do texto."
+            content = "Linhas pendentes:\n" + hints + "\nTexto do DANFE:\n" + content
+        else:
+            system += "\nEm items, extraia todas as linhas de produtos encontradas no texto do DANFE."
     try:
         raw = call_model(system, [{"role": "user", "content": content}])
         fields = json.loads(_strip_json_fences(raw))
