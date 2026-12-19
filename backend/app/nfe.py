@@ -420,10 +420,11 @@ def _clean_danfe_fields(fields: dict, text_fields: set[str], number_fields: set[
 
 
 def _matches_pending_item(candidate: dict, pending: dict) -> bool:
+    description = _norm_text(candidate.get("description"))
+    fragment = _norm_text(pending.get("description"))
     return (
         _norm_text(candidate.get("code")) == _norm_text(pending["code"])
-        and (not candidate.get("description") or not pending.get("description")
-             or _norm_text(candidate["description"]) == _norm_text(pending["description"]))
+        and (not description or not fragment or description == fragment or description.startswith(fragment + " "))
         and all(not pending.get(key) or candidate.get(key) == pending[key] for key in ("cfop", "ncm", "cst"))
         and all(pending.get(key) is None or candidate.get(key) == pending[key] for key in ("qty", "unit_value", "total_value"))
     )

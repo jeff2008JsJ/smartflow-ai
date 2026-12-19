@@ -219,6 +219,22 @@ def test_danfe_recovery_matches_the_pending_occurrence_of_a_repeated_code(monkey
     assert result["pending_danfe_items"] == []
 
 
+def test_danfe_recovery_matches_a_wrapped_description(monkeypatch):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "ZZ/01 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00\ncom tampa",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", lambda *_: (
+        '{"items":[{"code":"ZZ/01","description":"Item fictício com tampa","ncm":"85011019",'
+        '"cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}'
+    ))
+    result = nfe.extract_nfe_document(doc, _pdf(text))
+    assert result["items"][-1]["description"] == "Item fictício com tampa"
+    assert result["pending_danfe_items"] == []
+
+
 def test_danfe_description_continuation_with_numbers_is_not_a_pending_item(monkeypatch):
     text = _layout().replace("ZZ/01        Item fictício", "Descrição complementar 001 002 003\nZZ/01        Item fictício")
     doc = Document(stored_name="exemplo.pdf", extracted_text=text)
