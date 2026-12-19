@@ -112,6 +112,27 @@ def test_documents_csv_analysis(client, tenants):
     assert client.delete(f"/api/v1/documents/{did}", headers=a).status_code == 204
 
 
+def test_documents_configured_upload_limit(client, tenants, monkeypatch):
+    a, _ = tenants
+    monkeypatch.setattr(settings, "max_upload_mb", 1)
+    limit = 1024 * 1024
+    url = "/api/v1/documents"
+    config = client.get(f"{url}/upload-config", headers=a)
+    assert config.status_code == 200
+    assert config.json() == {"max_upload_mb": 1}
+
+    accepted = client.post(url, headers=a, files={"file": ("equal.txt", b"x" * limit, "text/plain")})
+    assert accepted.status_code == 201
+    assert accepted.json()["size_bytes"] == limit
+
+    empty = client.post(url, headers=a, files={"file": ("empty.txt", b"", "text/plain")})
+    assert empty.status_code == 400
+
+    rejected = client.post(url, headers=a, files={"file": ("over.txt", b"x" * (limit + 1), "text/plain")})
+    assert rejected.status_code == 413
+    assert rejected.json()["detail"] == "Arquivo maior que 1 MB."
+
+
 def test_documents_xlsx(client, tenants):
     import io
     from openpyxl import Workbook

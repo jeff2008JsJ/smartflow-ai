@@ -53,7 +53,7 @@ export const MODULE_GUIDES: Record<string, ModuleGuide> = {
     summary: 'Repositório seguro da empresa para enviar PDFs, imagens (com OCR), planilhas (.xlsx/.xlsm/.csv) e textos.',
     who: 'Todos os usuários (exclusão por quem enviou ou Gestor/Admin)',
     steps: [
-      'Arraste um ou mais arquivos para a área tracejada ou clique nela para escolher no computador (até 20 MB por arquivo).',
+      'Arraste um ou mais arquivos para a área tracejada ou clique nela para escolher no computador. O limite por arquivo é exibido nessa área.',
       'Se o arquivo for imagem (PNG, JPG, WEBP, BMP, TIFF) ou PDF digitalizado sem texto selecionável, o OCR lê automaticamente o conteúdo.',
       'Para planilhas (.xlsx, .xlsm, .csv), o sistema já analisa quantidade de linhas, colunas, células vazias e linhas duplicadas.',
       'Use os botões de ação à direita de cada arquivo: Olho (ver texto extraído), OCR (reprocessar leitura OCR em imagens/PDFs), Robô (abrir no Assistente de IA), Download e Excluir.',

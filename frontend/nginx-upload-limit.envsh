@@ -1,0 +1,5 @@
+#!/bin/sh
+
+# Keep at least 30 MB and leave room for the multipart envelope.
+UPLOAD_BODY_LIMIT_MB=$(awk -v max_mb="${MAX_UPLOAD_MB:-20}" 'BEGIN { print (max_mb >= 29 ? max_mb + 1 : 30) }')
+export UPLOAD_BODY_LIMIT_MB

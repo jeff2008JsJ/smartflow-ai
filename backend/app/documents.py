@@ -109,6 +109,11 @@ def list_documents(user: User = Depends(current_user), db: Session = Depends(get
     return db.scalars(select(Document).where(Document.company_id == user.company_id).order_by(Document.id.desc())).all()
 
 
+@router.get("/upload-config")
+def upload_config(user: User = Depends(current_user)):
+    return {"max_upload_mb": settings.max_upload_mb}
+
+
 @router.post("", response_model=DocumentView, status_code=201)
 async def upload_document(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     enforce_limit(db, user.company, "documents")

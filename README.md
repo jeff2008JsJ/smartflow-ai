@@ -29,6 +29,8 @@ Plataforma empresarial multiempresa (SaaS) para processos, automações, documen
 
 Para encerrar: `Ctrl+C` e depois `docker compose down`. **Não** use `docker compose down -v`, pois isso apaga o banco de dados.
 
+Para alterar o limite por arquivo em Documentos (padrão: 20 MB), adicione `MAX_UPLOAD_MB=100` ao `.env` e execute `docker compose up -d api`. A cota de armazenamento do plano continua valendo.
+
 Quem já usava a versão 0.5 não perde dados: ao iniciar, a API cria as tabelas novas e coloca as empresas existentes no plano Enterprise.
 
 ### Ativar o Assistente de IA
@@ -61,6 +63,7 @@ Requisitos: um servidor Linux com Docker (VPS, por exemplo) e um domínio aponta
    - `APP_DOMAIN` com o domínio (ex.: `app.suaempresa.com.br`) e `ACME_EMAIL` para o certificado TLS automático do Caddy (ou deixe `APP_DOMAIN=:80` para testar sem domínio);
    - `POSTGRES_PASSWORD` com uma senha forte;
    - `JWT_SECRET_KEY` com o resultado de `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`;
+   - `MAX_UPLOAD_MB`, se quiser alterar o limite por arquivo em Documentos (padrão: 20 MB);
    - `MODEL_PROVIDER` e `MODEL_API_KEY`, se for usar a IA.
 3. Execute `docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build`.
 4. Acesse o domínio (HTTPS automático via Caddy) e faça o primeiro acesso.

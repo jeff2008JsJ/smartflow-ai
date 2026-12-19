@@ -19,6 +19,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://smartflow:smartflow_dev@db:5432/smartflow
       ENVIRONMENT: development
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-dev-change-this-secret}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
       MODEL_API_KEY: ${MODEL_API_KEY:-}

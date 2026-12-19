@@ -18,6 +18,8 @@ function summary(a: Record<string, any>) {
 
 export default function Documents({ askAssistant }: { askAssistant: (docId: number) => void }) {
   const list = useAsync<Doc[]>(() => api('/api/v1/documents'))
+  const uploadConfig = useAsync<{ max_upload_mb?: number }>(() => api('/api/v1/documents/upload-config'))
+  const maxUploadMb = uploadConfig.data?.max_upload_mb ?? 20
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false); const [ocrId, setOcrId] = useState<number | null>(null); const [error, setError] = useState(''); const [dragging, setDragging] = useState(false)
   const [preview, setPreview] = useState<{ doc: Doc; text: string; truncated: boolean } | null>(null)
@@ -45,7 +47,7 @@ export default function Documents({ askAssistant }: { askAssistant: (docId: numb
     <PageHead title="Documentos e planilhas" subtitle="Envie arquivos ou imagens para leitura (com OCR), validação e análise com IA." />
     <div className={`dropzone ${dragging ? 'over' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)}
       onDrop={e => { e.preventDefault(); setDragging(false); send(e.dataTransfer.files) }} onClick={() => input.current?.click()} role="button" tabIndex={0}>
-      <Upload size={22} /><strong>{busy ? 'Enviando e lendo...' : 'Arraste arquivos ou clique para selecionar'}</strong><span>PDF (com OCR), XML (NF-e SEFAZ), imagens PNG/JPG/WEBP/TIFF (OCR), DOCX, XLSX/XLSM, CSV, TXT, MD ou JSON · até 20 MB</span>
+      <Upload size={22} /><strong>{busy ? 'Enviando e lendo...' : 'Arraste arquivos ou clique para selecionar'}</strong><span>PDF (com OCR), XML (NF-e SEFAZ), imagens PNG/JPG/WEBP/TIFF (OCR), DOCX, XLSX/XLSM, CSV, TXT, MD ou JSON{!uploadConfig.loading && ` · até ${maxUploadMb} MB por arquivo`}</span>
       <input ref={input} type="file" hidden multiple accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.docx,.xlsx,.xlsm,.csv,.txt,.md,.json" onChange={e => send(e.target.files)} />
     </div>
     <Alert>{error || list.error}</Alert>
