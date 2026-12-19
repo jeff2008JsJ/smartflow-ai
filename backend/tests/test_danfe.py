@@ -235,6 +235,28 @@ def test_danfe_recovery_matches_a_wrapped_description(monkeypatch):
     assert result["pending_danfe_items"] == []
 
 
+@pytest.mark.parametrize("long_description", ["Item fictício com tampa", "Item fictício com tampa azul"])
+def test_danfe_recovery_prefers_the_most_specific_pending_description(monkeypatch, long_description):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "ZZ/01 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00\n"
+        "ZZ/01 Item fictício com tampa 85011019 000 5949 PC 1,00 10,00 10,00",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", lambda *_: (
+        '{"items":['
+        f'{{"code":"ZZ/01","description":"{long_description}","ncm":"85011019",'
+        '"cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10},'
+        '{"code":"ZZ/01","description":"Item fictício","ncm":"85011019",'
+        '"cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}'
+    ))
+
+    result = nfe.extract_nfe_document(doc, _pdf(text))
+    assert [item["description"] for item in result["items"][-2:]] == [long_description, "Item fictício"]
+    assert result["pending_danfe_items"] == []
+
+
 def test_danfe_description_continuation_with_numbers_is_not_a_pending_item(monkeypatch):
     text = _layout().replace("ZZ/01        Item fictício", "Descrição complementar 001 002 003\nZZ/01        Item fictício")
     doc = Document(stored_name="exemplo.pdf", extracted_text=text)

@@ -419,15 +419,17 @@ def _clean_danfe_fields(fields: dict, text_fields: set[str], number_fields: set[
     return cleaned
 
 
-def _matches_pending_item(candidate: dict, pending: dict) -> bool:
+def _pending_item_match_score(candidate: dict, pending: dict) -> int:
     description = _norm_text(candidate.get("description"))
     fragment = _norm_text(pending.get("description"))
-    return (
+    if (
         _norm_text(candidate.get("code")) == _norm_text(pending["code"])
         and (not description or not fragment or description == fragment or description.startswith(fragment + " "))
         and all(not pending.get(key) or candidate.get(key) == pending[key] for key in ("cfop", "ncm", "cst"))
         and all(pending.get(key) is None or candidate.get(key) == pending[key] for key in ("qty", "unit_value", "total_value"))
-    )
+    ):
+        return 1 + (len(fragment) if description else 0)
+    return 0
 
 
 def _fill_danfe_missing(parsed: dict, text: str) -> dict:
@@ -473,7 +475,11 @@ def _fill_danfe_missing(parsed: dict, text: str) -> dict:
                     continue
                 match = None
                 if row.get("total_value") is not None and re.fullmatch(r"[0-9]{4}", row.get("cfop", "")):
-                    match = next((i for i, pending in enumerate(pending_items) if _matches_pending_item(row, pending)), None)
+                    best_score = 0
+                    for i, pending in enumerate(pending_items):
+                        score = _pending_item_match_score(row, pending)
+                        if score > best_score:
+                            match, best_score = i, score
                     if match is not None:
                         pending_items.pop(match)
                 if not parsed_items or match is not None:
