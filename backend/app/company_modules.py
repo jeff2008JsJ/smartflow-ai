@@ -37,6 +37,11 @@ NFE_EMAIL_DEFAULTS = {
     "email_signature": "",
 }
 
+LEGACY_APPROVAL_DEFAULTS = {
+    "approval_subject": "Emissão autorizada — NF-e {nf_number}",
+    "approval_body": "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}",
+}
+
 DEFAULT_NFE_CONFIG: dict[str, Any] = {
     **NFE_EMAIL_DEFAULTS,
     "validator_title": "Validador de NF-e",
@@ -112,9 +117,10 @@ def _merge_nfe_config(raw: dict | None) -> dict[str, Any]:
     if "partner_label" in raw and raw["partner_label"]:
         merged["partner_label"] = str(raw["partner_label"]).strip()[:40] or "fornecedor"
     for key, default in NFE_EMAIL_DEFAULTS.items():
-        if isinstance(raw.get(key), str):
+        value = raw.get(key)
+        if isinstance(value, str) and value != LEGACY_APPROVAL_DEFAULTS.get(key):
             limit = 240 if key.endswith("_subject") else 4000 if key.endswith("_body") else 1000
-            merged[key] = raw[key].strip()[:limit] or default
+            merged[key] = value.strip()[:limit] or default
     return merged
 
 

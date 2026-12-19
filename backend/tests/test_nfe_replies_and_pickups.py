@@ -10,7 +10,7 @@ from app import alerts, mailer, nfe_replies, pickups
 from app.config import settings
 from app.database import SessionLocal
 from app.demo import DEMO_XML_VALID
-from app.models import CompanyAlertConfig, NfeValidation, User, utcnow
+from app.models import CompanyAlertConfig, CompanyModuleConfig, NfeValidation, User, utcnow
 
 NFE = "/api/v1/nfe"
 PICKUPS = "/api/v1/pickups"
@@ -191,6 +191,39 @@ def test_approval_and_pickup_smtp_use_company_reply_to_or_sender_email(client, o
     for call in sends:
         assert call.args[0]["From"] == "no-reply@example.com"
         assert call.args[0]["Reply-To"] == (reply_to or "a@empresa-a.com")
+
+
+def test_stored_legacy_approval_templates_use_new_defaults_without_changing_custom_values(client, owner, tenants):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    legacy_subject = "Emissão autorizada — NF-e {nf_number}"
+    legacy_body = "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}"
+    with SessionLocal() as db:
+        config_a = db.scalar(select(CompanyModuleConfig).join(User, User.company_id == CompanyModuleConfig.company_id)
+                             .where(User.email == "a@empresa-a.com"))
+        config_b = db.scalar(select(CompanyModuleConfig).join(User, User.company_id == CompanyModuleConfig.company_id)
+                             .where(User.email == "b@empresa-b.com"))
+        config_a.nfe_config = {**config_a.nfe_config, "approval_subject": legacy_subject, "approval_body": legacy_body}
+        config_b.nfe_config = {**config_b.nfe_config, "approval_subject": "Equipe Fiscal | " + legacy_subject,
+                               "approval_body": legacy_body + "\nEquipe Fiscal"}
+        company_a = config_a.company_id
+        db.commit()
+
+    for headers, expected_subject, expected_text in [
+        (a, "Autorização para emitir na SEFAZ — NF-e 000438", "Responda a este e-mail com o DANFE em PDF"),
+        (b, "Equipe Fiscal | Emissão autorizada — NF-e 000438", "Obrigado,\nEmpresa B\nEquipe Fiscal"),
+    ]:
+        validation_id = validate(client, headers)["validation_id"]
+        response = client.get(f"{NFE}/validations/{validation_id}/reply/approval/preview", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["subject"] == expected_subject
+        assert expected_text in response.json()["text_body"]
+
+    with SessionLocal() as db:
+        config = db.get(CompanyModuleConfig, company_a).nfe_config
+        assert config["approval_subject"] == legacy_subject
+        assert config["approval_body"] == legacy_body
 
 
 def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenants, monkeypatch):
