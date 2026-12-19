@@ -207,7 +207,7 @@ def test_stored_legacy_approval_templates_use_new_defaults_without_changing_cust
         config_a.nfe_config = {**config_a.nfe_config, "approval_subject": legacy_subject, "approval_body": legacy_body}
         config_b.nfe_config = {**config_b.nfe_config, "approval_subject": "Equipe Fiscal | " + legacy_subject,
                                "approval_body": legacy_body + "\nEquipe Fiscal"}
-        company_a = config_a.company_id
+        config_id = config_a.id
         db.commit()
 
     for headers, expected_subject, expected_text in [
@@ -221,7 +221,7 @@ def test_stored_legacy_approval_templates_use_new_defaults_without_changing_cust
         assert expected_text in response.json()["text_body"]
 
     with SessionLocal() as db:
-        config = db.get(CompanyModuleConfig, company_a).nfe_config
+        config = db.get(CompanyModuleConfig, config_id).nfe_config
         assert config["approval_subject"] == legacy_subject
         assert config["approval_body"] == legacy_body
 
