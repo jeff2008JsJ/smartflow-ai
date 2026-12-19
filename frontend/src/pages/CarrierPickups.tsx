@@ -229,6 +229,7 @@ export default function CarrierPickups({ initialPickupId, isAdmin }: { initialPi
           <button type="button" className="icon-button danger" title="Excluir transportadora" aria-label="Excluir transportadora" disabled={working}
             onClick={() => remove(`${PATH}/carriers/${row.id}`, `Excluir a transportadora "${row.name}"? Suas coletas não serão excluídas.`, () => {
               setCarrierFilter(filter => filter === String(row.id) ? '' : filter)
+              if (selected?.carrier_id === row.id) setHistoryVersion(version => version + 1)
             }, true)}><Trash2 size={16} /></button></div></td></tr>)}</tbody>
     </table></div> : <p className="muted">Nenhuma transportadora cadastrada.</p>}
     {carrierEdit && <Modal title={carrierEdit.id ? 'Editar transportadora' : 'Nova transportadora'} onClose={() => setCarrierEdit(null)}>
@@ -243,7 +244,9 @@ export default function CarrierPickups({ initialPickupId, isAdmin }: { initialPi
       <form className="form-grid" onSubmit={savePickup}>
         <Field label="NF-e(s) ou pedido"><input className="settings-input" required maxLength={240} value={pickupEdit.reference} onChange={e => setPickupEdit({ ...pickupEdit, reference: e.target.value })} /></Field>
         <div className="form-row">
-          <Field label="Transportadora"><select className="settings-input" required={!['draft', 'cancelled'].includes(pickupEdit.status)} value={pickupEdit.carrier_id ?? ''}
+          <Field label="Transportadora"><select className="settings-input"
+            required={!['draft', 'cancelled'].includes(pickupEdit.status) && (!pickupEdit.id || rows.some(row => row.id === pickupEdit.id && row.carrier_id !== null))}
+            value={pickupEdit.carrier_id ?? ''}
             onChange={e => setPickupEdit({ ...pickupEdit, carrier_id: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Selecione...</option>{carrierOptions}
           </select></Field>

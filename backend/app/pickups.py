@@ -190,7 +190,7 @@ def update_carrier(carrier_id: int, payload: CarrierIn, user: User = Depends(pic
 def delete_carrier(carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     row = carrier_for(db, user.company_id, carrier_id)
     db.execute(update(CarrierPickup).where(CarrierPickup.company_id == user.company_id,
-                                           CarrierPickup.carrier_id == row.id).values(carrier_id=None))
+                                           CarrierPickup.carrier_id == row.id).values(carrier_id=None, carrier_token=None))
     audit(db, user, "pickup.carrier_deleted", row.name)
     db.delete(row)
     db.commit()
@@ -234,11 +234,14 @@ def pickups(user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     return [pickup_view(row, sla_hours, now) for row in pickup_rows(db, user.company_id)]
 
 
-def validate_pickup(db: Session, user: User, payload: PickupIn) -> None:
+def validate_pickup(db: Session, user: User, payload: PickupIn, *, allow_unassigned: bool = False) -> None:
     if payload.carrier_id is not None:
         carrier_for(db, user.company_id, payload.carrier_id)
-    if payload.status not in ("draft", "cancelled") and (payload.carrier_id is None or payload.expected_on is None):
-        raise HTTPException(422, "Informe a transportadora e a data prevista para registrar a solicitação.")
+    if payload.status not in ("draft", "cancelled"):
+        if not allow_unassigned and (payload.carrier_id is None or payload.expected_on is None):
+            raise HTTPException(422, "Informe a transportadora e a data prevista para registrar a solicitação.")
+        if payload.expected_on is None:
+            raise HTTPException(422, "Informe a data prevista para registrar a solicitação.")
     if payload.expected_on and payload.expected_on < payload.requested_on:
         raise HTTPException(422, "A data prevista não pode ser anterior à solicitação.")
 
@@ -402,7 +405,7 @@ def export_delays(fmt: Literal["xlsx", "csv"], user: User = Depends(pickup_user)
 @router.put("/{pickup_id}")
 def update_pickup(pickup_id: int, payload: PickupIn, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     row = pickup_for(db, user.company_id, pickup_id)
-    validate_pickup(db, user, payload)
+    validate_pickup(db, user, payload, allow_unassigned=row.carrier_id is None)
     if row.status != payload.status:
         change_status(db, row, payload.status)
     else:

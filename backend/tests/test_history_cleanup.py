@@ -122,10 +122,21 @@ def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner
     enable(client, owner, "Empresa A")
     enable(client, owner, "Empresa B")
     own, other = carrier(client, a), carrier(client, b)
-    pickup_id = pickup(client, a, own)["id"]
+    own_pickup = pickup(client, a, own)
+    pickup_id = own_pickup["id"]
     route = "/api/v1/pickups"
+    path = f"{route}/{pickup_id}"
+    links = client.get(f"{path}/links", headers=a).json()
+    assert links["carrier_token"]
     assert client.delete(f"{route}/carriers/{other}", headers=a).status_code == 404
     assert client.delete(f"{route}/carriers/{own}", headers=a).status_code == 204
     assert client.get(f"{route}/carriers", headers=a).json() == []
     assert [row["id"] for row in client.get(f"{route}/carriers", headers=b).json()] == [other]
     assert [(row["id"], row["carrier_id"]) for row in client.get(route, headers=a).json()] == [(pickup_id, None)]
+    assert client.get(f"{path}/links", headers=a).json() == {**links, "carrier_token": None}
+    assert client.post("/api/v1/public/pickups/carrier", json={"token": links["carrier_token"]}).status_code == 404
+    assert client.post("/api/v1/public/pickups/track", json={"token": links["tracking_token"]}).status_code == 200
+    response = client.put(path, headers=a, json={**own_pickup, "carrier_id": None, "status": "delivered", "notes": "Entregue"})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "delivered"
+    assert response.json()["notes"] == "Entregue"
