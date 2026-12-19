@@ -7,20 +7,24 @@ from fastapi import HTTPException, UploadFile
 from app.config import settings
 
 
-@contextmanager
 def stage_company_uploads(company_id: int):
     root = Path(settings.upload_dir)
     paths = [root / kind / str(company_id) for kind in ("documents", "logos", "pickup_proofs")]
+    return stage_uploads(paths)
+
+
+@contextmanager
+def stage_uploads(paths):
     paths = [path for path in paths if path.exists() or path.is_symlink()]
     if not paths:
         yield
         return
 
-    staging = Path(mkdtemp(prefix=".company-deletion-", dir=root))
+    staging = Path(mkdtemp(prefix=".deletion-", dir=settings.upload_dir))
     moved = []
     try:
-        for path in paths:
-            target = staging / path.parent.name
+        for index, path in enumerate(paths):
+            target = staging / str(index)
             path.rename(target)
             moved.append((path, target))
         yield

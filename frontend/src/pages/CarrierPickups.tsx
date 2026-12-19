@@ -1,7 +1,7 @@
 import React, { FormEvent, useState } from 'react'
-import { Download, Plus, Truck } from 'lucide-react'
+import { Download, Plus, Trash2, Truck } from 'lucide-react'
 import { api, download, fmtDate, fmtDateTime, upload } from '../api'
-import { Alert, Badge, Field, Loading, Modal, PageHead, useAsync } from '../ui'
+import { Alert, Badge, CleanupActions, Field, Loading, Modal, PageHead, useAsync } from '../ui'
 
 const PATH = '/api/v1/pickups'
 const STATUS = { draft: 'Rascunho', requested: 'Solicitada', confirmed: 'Confirmada', collected: 'Coletada',
@@ -93,7 +93,7 @@ function PickupHistory({ pickup, carrier }: { pickup: Pickup; carrier?: Carrier 
   </div>
 }
 
-export default function CarrierPickups({ initialPickupId }: { initialPickupId?: number }) {
+export default function CarrierPickups({ initialPickupId, isAdmin }: { initialPickupId?: number; isAdmin?: boolean }) {
   const carriers = useAsync<Carrier[]>(() => api(`${PATH}/carriers`))
   const pickups = useAsync<Pickup[]>(() => api(PATH))
   const [carrierEdit, setCarrierEdit] = useState<(CarrierDraft & { id?: number }) | null>(null)
@@ -106,6 +106,8 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const working = saving || exporting || deleting
   const carrierOptions = carriers.data?.map(row => <option key={row.id} value={row.id}>{row.name}</option>)
   const rows = pickups.data ?? []
   const selected = rows.find(row => row.id === selectedId)
@@ -148,6 +150,22 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
     finally { setExporting(false) }
   }
 
+  function clearScreen() {
+    setCarrierEdit(null); setPickupEdit(null); setSelectedId(undefined)
+    setStatus(''); setCarrierFilter(''); setSearch(''); setError('')
+  }
+
+  async function remove(path: string, prompt: string, afterDelete: () => void, reloadCarriers = false) {
+    if (!confirm(prompt)) return
+    setDeleting(true); setError('')
+    try {
+      await api(path, { method: 'DELETE' })
+      afterDelete()
+      await Promise.all([pickups.reload(), reloadCarriers && carriers.reload()])
+    } catch (err: any) { setError(err.message) }
+    finally { setDeleting(false) }
+  }
+
   const counts = [
     ['Aguardando coleta', rows.filter(row => waiting(row.status)).length],
     ['Atrasadas', rows.filter(row => row.overdue).length],
@@ -159,8 +177,11 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
 
   return <section className="work-page wide">
     <PageHead title="Coletas e Transportadoras" subtitle="Acompanhe solicitações, prazos, protocolos e comprovantes de retirada.">
-      <button className="primary-action" type="button" onClick={() => { setError(''); setPickupEdit(newPickup()) }}><Plus size={16} /> Nova coleta</button>
-      <button className="secondary-action" type="button" onClick={() => { setError(''); setCarrierEdit(NEW_CARRIER) }}><Truck size={16} /> Nova transportadora</button>
+      <button className="primary-action" type="button" disabled={working} onClick={() => { setError(''); setPickupEdit(newPickup()) }}><Plus size={16} /> Nova coleta</button>
+      <button className="secondary-action" type="button" disabled={working} onClick={() => { setError(''); setCarrierEdit(NEW_CARRIER) }}><Truck size={16} /> Nova transportadora</button>
+      <CleanupActions clearScreen={clearScreen} disabled={working} clearHistory={isAdmin ? () => remove(
+        `${PATH}/history`, 'Excluir todas as coletas da empresa, incluindo seus históricos e comprovantes? O cadastro de transportadoras será mantido. Esta ação não pode ser desfeita.', clearScreen
+      ) : undefined} />
     </PageHead>
     <section className="metrics">{counts.map(([label, count]) => <div key={label} className="metric"><span>{label}</span><strong>{pickups.data ? count : '—'}</strong></div>)}</section>
     <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
@@ -193,7 +214,9 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
         </td>
         <td><strong>{row.tracking_protocol}</strong>{row.protocol && <small className="muted block">Transportadora: {row.protocol}</small>}</td>
         <td><div className="row-actions"><button type="button" className="secondary-action" onClick={() => setSelectedId(row.id)}>Histórico</button>
-          <button type="button" className="secondary-action" onClick={() => { setError(''); setPickupEdit(row) }}>Editar coleta</button></div></td>
+          <button type="button" className="secondary-action" disabled={working} onClick={() => { setError(''); setPickupEdit(row) }}>Editar coleta</button>
+          <button type="button" className="icon-button danger" title="Excluir coleta" aria-label="Excluir coleta" disabled={working}
+            onClick={() => remove(`${PATH}/${row.id}`, `Excluir a coleta "${row.reference}" e seus comprovantes?`, () => setSelectedId(id => id === row.id ? undefined : id))}><Trash2 size={16} /></button></div></td>
       </tr>)}</tbody>
     </table></div>}
     {selected && <PickupHistory key={`${selected.id}-${historyVersion}`} pickup={selected} carrier={carriers.data?.find(row => row.id === selected.carrier_id)} />}
@@ -202,21 +225,29 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
       <thead><tr><th>Nome</th><th>CNPJ</th><th>Contato</th><th>E-mail</th><th>Telefone</th><th>Ações</th></tr></thead>
       <tbody>{carriers.data.map(row => <tr key={row.id}><td><strong>{row.name}</strong></td><td>{row.cnpj || '—'}</td>
         <td>{row.contact || '—'}</td><td>{row.email || '—'}</td><td>{row.phone || '—'}</td>
-        <td><button type="button" className="secondary-action" onClick={() => { setError(''); setCarrierEdit(row) }}>Editar transportadora</button></td></tr>)}</tbody>
+        <td><div className="row-actions"><button type="button" className="secondary-action" disabled={working} onClick={() => { setError(''); setCarrierEdit(row) }}>Editar transportadora</button>
+          <button type="button" className="icon-button danger" title="Excluir transportadora" aria-label="Excluir transportadora" disabled={working}
+            onClick={() => remove(`${PATH}/carriers/${row.id}`, `Excluir a transportadora "${row.name}"? Suas coletas não serão excluídas.`, () => {
+              setCarrierFilter(filter => filter === String(row.id) ? '' : filter)
+              if (selected?.carrier_id === row.id) setHistoryVersion(version => version + 1)
+            }, true)}><Trash2 size={16} /></button></div></td></tr>)}</tbody>
     </table></div> : <p className="muted">Nenhuma transportadora cadastrada.</p>}
     {carrierEdit && <Modal title={carrierEdit.id ? 'Editar transportadora' : 'Nova transportadora'} onClose={() => setCarrierEdit(null)}>
       <form className="form-grid" onSubmit={saveCarrier}>
         {([['name', 'Nome', 180], ['cnpj', 'CNPJ', 20], ['contact', 'Pessoa de contato', 120], ['email', 'E-mails (separados por vírgula)', 254], ['phone', 'Telefone', 40]] as const).map(([key, label, limit]) =>
           <Field key={key} label={label}><input className="settings-input" type={key === 'email' ? 'email' : key === 'phone' ? 'tel' : 'text'}
             required={key === 'name'} multiple={key === 'email'} maxLength={limit} value={carrierEdit[key]} onChange={e => setCarrierEdit({ ...carrierEdit, [key]: e.target.value })} /></Field>)}
-        <Alert>{error}</Alert><button className="primary-action" disabled={saving}>Salvar transportadora</button>
+        <Alert>{error}</Alert><div className="modal-actions"><button type="button" className="secondary-action" disabled={working} onClick={clearScreen}>Limpar tela</button><button className="primary-action" disabled={working}>Salvar transportadora</button></div>
       </form>
     </Modal>}
     {pickupEdit && <Modal title={pickupEdit.id ? 'Editar coleta' : 'Nova coleta'} onClose={() => setPickupEdit(null)}>
       <form className="form-grid" onSubmit={savePickup}>
         <Field label="NF-e(s) ou pedido"><input className="settings-input" required maxLength={240} value={pickupEdit.reference} onChange={e => setPickupEdit({ ...pickupEdit, reference: e.target.value })} /></Field>
         <div className="form-row">
-          <Field label="Transportadora"><select className="settings-input" required={!['draft', 'cancelled'].includes(pickupEdit.status)} value={pickupEdit.carrier_id ?? ''}
+          <Field label="Transportadora"><select className="settings-input"
+            required={!['draft', 'cancelled'].includes(pickupEdit.status) && (!pickupEdit.id ||
+              rows.some(row => row.id === pickupEdit.id && (row.carrier_id !== null || row.status === 'draft')))}
+            value={pickupEdit.carrier_id ?? ''}
             onChange={e => setPickupEdit({ ...pickupEdit, carrier_id: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Selecione...</option>{carrierOptions}
           </select></Field>
@@ -236,7 +267,7 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
         </div>
         <Field label="Protocolo da transportadora"><input className="settings-input" maxLength={120} value={pickupEdit.protocol} onChange={e => setPickupEdit({ ...pickupEdit, protocol: e.target.value })} /></Field>
         <Field label="Observações"><textarea className="settings-input" rows={2} maxLength={4000} value={pickupEdit.notes} onChange={e => setPickupEdit({ ...pickupEdit, notes: e.target.value })} /></Field>
-        <Alert>{error}</Alert><button className="primary-action" disabled={saving}>Salvar coleta</button>
+        <Alert>{error}</Alert><div className="modal-actions"><button type="button" className="secondary-action" disabled={working} onClick={clearScreen}>Limpar tela</button><button className="primary-action" disabled={working}>Salvar coleta</button></div>
       </form>
     </Modal>}
   </section>

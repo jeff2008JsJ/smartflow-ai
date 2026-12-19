@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react'
-import { CheckCircle2, Copy, Download, FileCheck2, FileSpreadsheet, Layers, Upload, XCircle } from 'lucide-react'
+import { CheckCircle2, Copy, Download, FileCheck2, FileSpreadsheet, Layers, Trash2, Upload, XCircle } from 'lucide-react'
 import { api, downloadPost, fmtDateTime, upload } from '../api'
-import { Alert, Badge, Field, Loading, PageHead, useAsync } from '../ui'
+import { Alert, Badge, CleanupActions, Field, Loading, PageHead, useAsync } from '../ui'
 
 type Doc = { id: number; original_name: string; created_at: string }
 type Check = { field: string; status: 'ok' | 'error' | 'warning'; found: string; expected: string; message: string }
@@ -211,7 +211,7 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
   </div>
 }
 
-export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (id: number) => void }) {
+export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCreated?: (id: number) => void; isAdmin?: boolean }) {
   const docs = useAsync<Doc[]>(() => api('/api/v1/documents'))
   const modCfg = useAsync<any>(() => api('/api/v1/company/modules'))
   const recent = useAsync<Recent[]>(() => api('/api/v1/nfe/validations'))
@@ -242,6 +242,47 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
   const customInstructions = nfeConfig.custom_instructions || ''
   const nfeDocs = (docs.data ?? []).filter(d => isPdfOrImg(d.original_name))
   const wbDocs = (docs.data ?? []).filter(d => isWorkbook(d.original_name))
+  const working = busy || Boolean(exporting || uploading)
+
+  function clearScreen() {
+    setMode('single'); setNfeDocId(''); setSelectedBatchIds([]); setWbDocId('')
+    setMonthsText(''); setRecipientCnpj(null); setResult(null); setBatchResult(null)
+    setExpandedBatchId(null); setCopied(false); setError('')
+    for (const input of [nfeInput, batchInput, wbInput]) {
+      if (input.current) input.current.value = ''
+    }
+  }
+
+  async function removeValidation(id?: number) {
+    if (!confirm(id === undefined
+      ? 'Excluir todas as validações e o histórico de respostas da empresa? Os documentos enviados serão mantidos. Esta ação não pode ser desfeita.'
+      : 'Excluir esta validação e seu histórico de respostas? O documento enviado será mantido.')) return
+    setBusy(true); setError('')
+    try {
+      await api(`/api/v1/nfe/validations/${id ?? 'history'}`, { method: 'DELETE' })
+      if (id === undefined) clearScreen()
+      else {
+        if (result?.validation_id === id) { setResult(null); setCopied(false) }
+        if (batchResult) {
+          const item = batchResult.items.find(item => item.result?.validation_id === id)
+          if (item) {
+            const items = batchResult.items.filter(row => row !== item)
+            setBatchResult(items.length ? { ...batchResult, items, summary: {
+              total: items.length,
+              approved: items.filter(row => row.decision === 'LIBERAR').length,
+              needs_correction: items.filter(row => row.decision === 'CORRIGIR_STA').length,
+              failed: items.filter(row => row.decision === 'ERRO').length,
+              total_invoice_value: items.reduce((total, row) => total + (row.invoice_total ?? 0), 0),
+            } } : null)
+            if (expandedBatchId === item.document_id) setExpandedBatchId(null)
+            setSelectedBatchIds(ids => ids.filter(documentId => documentId !== item.document_id))
+          }
+        }
+      }
+      await recent.reload()
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
 
   function toggleBatchId(id: number) {
     setSelectedBatchIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
@@ -447,6 +488,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
       subtitle="Lê PDFs, XMLs da SEFAZ e imagens de NF-e (com OCR), valida individualmente ou em lote e exporta relatórios em Excel/CSV."
     >
       <Badge tone="info">{nfeConfig.use_rptg_workbook ? 'Confronto com planilha ativo' : 'Validação fiscal da empresa'}</Badge>
+      <CleanupActions clearScreen={clearScreen} clearHistory={isAdmin ? () => removeValidation() : undefined} disabled={working} />
     </PageHead>
 
     {customInstructions && (
@@ -467,11 +509,13 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
 
     {Array.isArray(recent.data) && recent.data.length > 0 && <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
       <label className="field-label" htmlFor="recent-validations">Validações recentes</label>
-      <select id="recent-validations" className="settings-input" disabled={busy} value={mode === 'single' ? result?.validation_id ?? '' : ''}
+      <select id="recent-validations" className="settings-input" disabled={working} value={mode === 'single' ? result?.validation_id ?? '' : ''}
         onChange={event => { if (event.target.value) openValidation(Number(event.target.value)) }}>
         <option value="">Selecione para consultar o resultado e o histórico de envios...</option>
         {recent.data.map(row => <option key={row.id} value={row.id}>{row.filename} · {fmtDateTime(row.created_at)} · {replyStatus[row.status]}</option>)}
       </select>
+      {mode === 'single' && result?.validation_id != null && <button type="button" className="secondary-action" disabled={working}
+        onClick={() => removeValidation(result.validation_id)}><Trash2 size={15} /> Excluir validação</button>}
     </div>}
     <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
       {mode === 'single' ? (
@@ -483,7 +527,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                 <option value="">Selecione um PDF, XML ou imagem enviado...</option>
                 {nfeDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
               </select>
-              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => nfeInput.current?.click()}>
+              <button type="button" className="secondary-action" disabled={working} onClick={() => nfeInput.current?.click()}>
                 <Upload size={15} /> {uploading === 'nfe' ? 'Lendo...' : 'Enviar NF'}
               </button>
               <input ref={nfeInput} type="file" hidden accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={e => handleUpload('nfe', e.target.files)} />
@@ -497,7 +541,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                 <option value="">Sem planilha (validar apenas regras da NF)</option>
                 {wbDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
               </select>
-              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => wbInput.current?.click()}>
+              <button type="button" className="secondary-action" disabled={working} onClick={() => wbInput.current?.click()}>
                 <Upload size={15} /> {uploading === 'wb' ? 'Enviando...' : 'Enviar planilha'}
               </button>
               <input ref={wbInput} type="file" hidden accept=".xlsx,.xlsm" onChange={e => handleUpload('wb', e.target.files)} />
@@ -512,7 +556,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
               <span className="muted" style={{ fontSize: 12 }}>{selectedBatchIds.length} nota(s) selecionada(s) para o lote</span>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => batchInput.current?.click()}>
+              <button type="button" className="secondary-action" disabled={working} onClick={() => batchInput.current?.click()}>
                 <Upload size={15} /> {uploading === 'batch' ? 'Enviando notas...' : 'Enviar múltiplas NFs'}
               </button>
               <input ref={batchInput} type="file" multiple hidden accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={e => handleBatchUpload(e.target.files)} />
@@ -550,7 +594,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                 <option value="">Sem planilha (validar apenas regras da NF)</option>
                 {wbDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
               </select>
-              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => wbInput.current?.click()}>
+              <button type="button" className="secondary-action" disabled={working} onClick={() => wbInput.current?.click()}>
                 <Upload size={15} /> {uploading === 'wb' ? 'Enviando...' : 'Enviar planilha'}
               </button>
               <input ref={wbInput} type="file" hidden accept=".xlsx,.xlsm" onChange={e => handleUpload('wb', e.target.files)} />
@@ -572,11 +616,11 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
 
       <div style={{ marginTop: 14, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         {mode === 'single' ? (
-          <button type="button" className="primary-action" disabled={busy || !nfeDocId} onClick={runValidation}>
+          <button type="button" className="primary-action" disabled={working || !nfeDocId} onClick={runValidation}>
             <FileCheck2 size={16} /> {busy ? 'Validando NF-e...' : 'Validar NF-e'}
           </button>
         ) : (
-          <button type="button" className="primary-action" disabled={busy || !selectedBatchIds.length} onClick={runBatchValidation}>
+          <button type="button" className="primary-action" disabled={working || !selectedBatchIds.length} onClick={runBatchValidation}>
             <Layers size={16} /> {busy ? 'Validando lote...' : `Validar lote (${selectedBatchIds.length})`}
           </button>
         )}
@@ -600,10 +644,10 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
             <span><strong>Valor consolidado:</strong> {fmtBrl(batchResult.summary.total_invoice_value)}</span>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="primary-action" disabled={!!exporting} onClick={() => exportBatch('xlsx')}>
+            <button type="button" className="primary-action" disabled={working} onClick={() => exportBatch('xlsx')}>
               <FileSpreadsheet size={15} /> {exporting === 'xlsx' ? 'Gerando Excel...' : 'Exportar Excel (.xlsx)'}
             </button>
-            <button type="button" className="secondary-action" disabled={!!exporting} onClick={() => exportBatch('csv')}>
+            <button type="button" className="secondary-action" disabled={working} onClick={() => exportBatch('csv')}>
               <Download size={15} /> {exporting === 'csv' ? 'Gerando CSV...' : 'Exportar CSV'}
             </button>
           </div>
@@ -651,6 +695,8 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                       {expandedBatchId === it.document_id ? 'Ocultar' : 'Detalhes'}
                     </button>
                   )}
+                  {it.result?.validation_id != null && <button type="button" className="icon-button danger" disabled={working}
+                    title="Excluir validação" aria-label="Excluir validação" onClick={() => removeValidation(it.result?.validation_id)}><Trash2 size={16} /></button>}
                 </td>
               </tr>
             ))}

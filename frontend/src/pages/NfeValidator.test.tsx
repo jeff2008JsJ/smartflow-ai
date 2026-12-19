@@ -16,6 +16,47 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     vi.unstubAllGlobals()
   })
 
+  it('resets a displayed validation without deleting it and confirms deletion separately', async () => {
+    const user = userEvent.setup()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    let saved = true
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      if (path.endsWith('/company/modules')) return jsonResponse({ nfe_config: { recipient_cnpj: '123' } })
+      if (path.endsWith('/validations')) return jsonResponse(saved ? [
+        { id: 2, filename: 'NF-exemplo.xml', created_at: '2026-12-19T10:00:00Z', status: 'pending' },
+      ] : [])
+      if (path.endsWith('/validations/2') && init?.method === 'DELETE') {
+        saved = false
+        return new Response(null, { status: 204 })
+      }
+      if (path.endsWith('/validations/2')) return jsonResponse({
+        validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0, summary: { nf_number: '0002' },
+        checks: [], items_comparison: [], reply_status: 'pending', replies: [],
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    expect(screen.queryByRole('button', { name: 'Limpar histórico' })).not.toBeInTheDocument()
+    const recent = await screen.findByLabelText('Validações recentes')
+    await user.selectOptions(recent, '2')
+    expect(await screen.findByRole('button', { name: 'Excluir validação' })).toBeVisible()
+    const cnpj = screen.getByPlaceholderText('Vazio = valida qualquer CNPJ válido')
+    await user.type(cnpj, '999')
+    await user.click(screen.getByRole('button', { name: 'Limpar tela' }))
+    expect(cnpj).toHaveValue('123')
+    expect(recent).toHaveValue('')
+    expect(screen.queryByRole('button', { name: 'Excluir validação' })).not.toBeInTheDocument()
+    expect(confirm).not.toHaveBeenCalled()
+    await user.selectOptions(recent, '2')
+    const remove = await screen.findByRole('button', { name: 'Excluir validação' })
+    await user.click(remove)
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/nfe/validations/2', expect.objectContaining({ method: 'DELETE' }))
+    await user.click(remove)
+    await waitFor(() => expect(screen.queryByLabelText('Validações recentes')).not.toBeInTheDocument())
+    expect(fetch).toHaveBeenCalledWith('/api/v1/nfe/validations/2', expect.objectContaining({ method: 'DELETE' }))
+  })
+
   it('authorizes a saved validation and shows its new send history', async () => {
     const user = userEvent.setup()
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {

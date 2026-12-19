@@ -5,16 +5,16 @@ import re
 import zipfile
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
-from app.deps import ROLE_LEVEL, audit, current_user
-from app.models import Document, NfeValidation, User
+from app.deps import ROLE_LEVEL, audit, current_user, require_role
+from app.models import Document, EmailInboxConfig, NfeValidation, User
 from app.ocr import IMAGE_MIME_TYPES, extract_text_with_ocr, is_image_ext
 from app.plans import enforce_limit
 from app.schemas import DocumentView
-from app.storage import company_dir, save_upload
+from app.storage import company_dir, save_upload, stage_uploads
 
 router = APIRouter(prefix="/api/v1/documents", tags=["Documentos e planilhas"])
 ALLOWED = {".pdf", ".xml", ".txt", ".md", ".csv", ".xlsx", ".xlsm", ".docx", ".json", *IMAGE_MIME_TYPES.keys()}
@@ -177,14 +177,40 @@ def download(doc_id: int, user: User = Depends(current_user), db: Session = Depe
     return FileResponse(path, filename=row.original_name, media_type="application/octet-stream")
 
 
+def delete_documents(db: Session, company_id: int, doc_id: int | None = None) -> None:
+    scope = Document.company_id == company_id
+    workbook_in_use = (select(EmailInboxConfig.id)
+                       .where(EmailInboxConfig.company_id == company_id,
+                              EmailInboxConfig.workbook_document_id == Document.id)
+                       .exists())
+    if doc_id is None:
+        validation_xml = (select(NfeValidation.id)
+                          .where(NfeValidation.company_id == company_id, NfeValidation.document_id == Document.id)
+                          .exists())
+        scope = scope & ~workbook_in_use & ~(func.lower(Document.original_name).endswith(".xml") & validation_xml)
+    else:
+        scope = scope & (Document.id == doc_id)
+        if db.scalar(select(Document.id).where(scope, workbook_in_use)):
+            raise HTTPException(409, "Remova a planilha de controle da configuração da caixa de entrada antes de excluí-la.")
+    ids = select(Document.id).where(scope)
+    db.execute(update(NfeValidation).where(NfeValidation.company_id == company_id,
+                                           NfeValidation.document_id.in_(ids)).values(document_id=None))
+    names = db.scalars(delete(Document).where(scope).returning(Document.stored_name)).all()
+    folder = company_dir(company_id, "documents")
+    with stage_uploads(folder / name for name in names):
+        db.commit()
+
+
+@router.delete("/history", status_code=204)
+def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    audit(db, user, "document.history_cleared")
+    delete_documents(db, user.company_id)
+
+
 @router.delete("/{doc_id}", status_code=204)
 def delete_document(doc_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     row = get_doc(db, user, doc_id)
     if row.uploaded_by != user.id and ROLE_LEVEL.get(user.role, 0) < ROLE_LEVEL["manager"]:
         raise HTTPException(status_code=403, detail="Somente gestores ou quem enviou podem excluir.")
-    (company_dir(row.company_id, "documents") / row.stored_name).unlink(missing_ok=True)
     audit(db, user, "document.deleted", row.original_name)
-    db.execute(update(NfeValidation).where(NfeValidation.company_id == row.company_id, NfeValidation.document_id == row.id)
-               .values(document_id=None))
-    db.delete(row)
-    db.commit()
+    delete_documents(db, user.company_id, row.id)

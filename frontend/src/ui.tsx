@@ -1,8 +1,17 @@
 import React, { ReactNode, useEffect } from 'react'
-import { X } from 'lucide-react'
+import { Eraser, Trash2, X } from 'lucide-react'
 
 export function PageHead({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
   return <div className="section-head page-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><div className="head-actions">{children}</div></div>
+}
+
+export function CleanupActions({ clearScreen, clearHistory, disabled }: {
+  clearScreen: () => void; clearHistory?: () => void; disabled?: boolean
+}) {
+  return <>
+    <button type="button" className="secondary-action" disabled={disabled} onClick={clearScreen}><Eraser size={15} /> Limpar tela</button>
+    {clearHistory && <button type="button" className="secondary-action" disabled={disabled} onClick={clearHistory}><Trash2 size={15} /> Limpar histórico</button>}
+  </>
 }
 
 export function Empty({ icon, title, text, children }: { icon: ReactNode; title: string; text: string; children?: ReactNode }) {

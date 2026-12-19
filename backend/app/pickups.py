@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.responses import FileResponse
 from openpyxl import Workbook
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,11 +18,11 @@ from app.company_modules import get_company_config
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.demo import DEMO_USER_EMAIL, is_demo_user
-from app.deps import audit, current_user
+from app.deps import audit, current_user, require_role
 from app.models import Carrier, CarrierPickup, CompanyAlertConfig, NfeValidation, PickupEvent, User, utcnow
 from app.nfe import _digits, _norm_text, _spreadsheet_safe, _to_float
 from app.nfe_replies import deliver, email_html, email_link, email_recipients, formatted_template, get_validation, module_config, render_template
-from app.storage import company_dir, save_upload
+from app.storage import company_dir, save_upload, stage_uploads
 
 router = APIRouter(prefix="/api/v1/pickups", tags=["Coletas e Transportadoras"])
 public_router = APIRouter(prefix="/api/v1/public/pickups", tags=["Rastreamento de coletas"])
@@ -186,6 +186,43 @@ def update_carrier(carrier_id: int, payload: CarrierIn, user: User = Depends(pic
     return carrier_view(row)
 
 
+@router.delete("/carriers/{carrier_id}", status_code=204)
+def delete_carrier(carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    row = carrier_for(db, user.company_id, carrier_id)
+    db.execute(update(CarrierPickup).where(CarrierPickup.company_id == user.company_id,
+                                           CarrierPickup.carrier_id == row.id).values(carrier_id=None, carrier_token=None))
+    audit(db, user, "pickup.carrier_deleted", row.name)
+    db.delete(row)
+    db.commit()
+
+
+def delete_pickups(db: Session, company_id: int, pickup_id: int | None = None) -> None:
+    scope = CarrierPickup.company_id == company_id
+    if pickup_id is not None:
+        scope = scope & (CarrierPickup.id == pickup_id)
+    ids = select(CarrierPickup.id).where(scope)
+    events = PickupEvent.company_id == company_id, PickupEvent.pickup_id.in_(ids)
+    names = db.scalars(delete(PickupEvent).where(*events).returning(PickupEvent.stored_name)).all()
+    db.execute(delete(CarrierPickup).where(scope))
+    folder = company_dir(company_id, "pickup_proofs")
+    with stage_uploads(folder / name for name in names if name):
+        db.commit()
+
+
+@router.delete("/history", status_code=204)
+def clear_history(admin: User = Depends(require_role("admin")), user: User = Depends(pickup_user),
+                  db: Session = Depends(get_db)):
+    audit(db, admin, "pickup.history_cleared")
+    delete_pickups(db, user.company_id)
+
+
+@router.delete("/{pickup_id}", status_code=204)
+def delete_pickup(pickup_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    row = pickup_for(db, user.company_id, pickup_id)
+    audit(db, user, "pickup.deleted", row.reference)
+    delete_pickups(db, user.company_id, row.id)
+
+
 def pickup_rows(db: Session, company_id: int):
     return db.scalars(select(CarrierPickup).where(CarrierPickup.company_id == company_id).order_by(CarrierPickup.id.desc()))
 
@@ -197,11 +234,14 @@ def pickups(user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     return [pickup_view(row, sla_hours, now) for row in pickup_rows(db, user.company_id)]
 
 
-def validate_pickup(db: Session, user: User, payload: PickupIn) -> None:
+def validate_pickup(db: Session, user: User, payload: PickupIn, *, allow_unassigned: bool = False) -> None:
     if payload.carrier_id is not None:
         carrier_for(db, user.company_id, payload.carrier_id)
-    if payload.status not in ("draft", "cancelled") and (payload.carrier_id is None or payload.expected_on is None):
-        raise HTTPException(422, "Informe a transportadora e a data prevista para registrar a solicitação.")
+    if payload.status not in ("draft", "cancelled"):
+        if not allow_unassigned and (payload.carrier_id is None or payload.expected_on is None):
+            raise HTTPException(422, "Informe a transportadora e a data prevista para registrar a solicitação.")
+        if payload.expected_on is None:
+            raise HTTPException(422, "Informe a data prevista para registrar a solicitação.")
     if payload.expected_on and payload.expected_on < payload.requested_on:
         raise HTTPException(422, "A data prevista não pode ser anterior à solicitação.")
 
@@ -365,7 +405,7 @@ def export_delays(fmt: Literal["xlsx", "csv"], user: User = Depends(pickup_user)
 @router.put("/{pickup_id}")
 def update_pickup(pickup_id: int, payload: PickupIn, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     row = pickup_for(db, user.company_id, pickup_id)
-    validate_pickup(db, user, payload)
+    validate_pickup(db, user, payload, allow_unassigned=row.carrier_id is None and row.status != "draft")
     if row.status != payload.status:
         change_status(db, row, payload.status)
     else:
