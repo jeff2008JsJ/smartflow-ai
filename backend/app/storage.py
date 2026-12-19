@@ -1,7 +1,36 @@
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
+from shutil import rmtree
+from tempfile import mkdtemp
 from fastapi import HTTPException, UploadFile
 from app.config import settings
+
+
+@contextmanager
+def stage_company_uploads(company_id: int):
+    root = Path(settings.upload_dir)
+    paths = [root / kind / str(company_id) for kind in ("documents", "logos")]
+    paths = [path for path in paths if path.exists() or path.is_symlink()]
+    if not paths:
+        yield
+        return
+
+    staging = Path(mkdtemp(prefix=".company-deletion-", dir=root))
+    moved = []
+    try:
+        for path in paths:
+            target = staging / path.parent.name
+            path.rename(target)
+            moved.append((path, target))
+        yield
+    except BaseException:
+        for path, target in reversed(moved):
+            target.rename(path)
+        staging.rmdir()
+        raise
+    else:
+        rmtree(staging)
 
 
 def company_dir(company_id: int, kind: str) -> Path:

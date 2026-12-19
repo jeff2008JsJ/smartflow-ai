@@ -1,3 +1,4 @@
+from datetime import timezone
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -27,7 +28,11 @@ def authenticated_user(credentials: HTTPAuthorizationCredentials | None = Depend
     user = db.get(User, user_id)
     if not user or user.company_id != claims.get("company_id"):
         raise HTTPException(status_code=401, detail="Usuário não encontrado.")
-    if claims.get("tv") != user.token_version:
+    created_at = user.created_at.replace(tzinfo=timezone.utc) if user.created_at.tzinfo is None else user.created_at
+    issued_at = claims.get("iat")
+    created_timestamp = created_at.timestamp()
+    if (claims.get("tv") != user.token_version or not isinstance(issued_at, (int, float))
+            or issued_at < (int(created_timestamp) if isinstance(issued_at, int) else created_timestamp)):
         raise HTTPException(status_code=401, detail="Sessão encerrada ou expirada.")
     return user
 

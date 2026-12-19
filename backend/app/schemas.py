@@ -197,6 +197,10 @@ class ClientCreate(BaseModel):
     plan: Literal["free", "pro", "enterprise"] = "free"
 
 
+class CompanyDelete(BaseModel):
+    company_name: str = Field(max_length=180)
+
+
 class SubscriptionUpdate(BaseModel):
     plan: Literal["free", "pro", "enterprise"]
     status: Literal["active", "trial", "past_due", "suspended"]

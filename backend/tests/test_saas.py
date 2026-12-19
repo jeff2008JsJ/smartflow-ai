@@ -1,3 +1,9 @@
+from sqlalchemy import select
+
+from app import models
+from app.config import settings
+from app.database import Base, SessionLocal
+from app.storage import company_dir
 from tests.conftest import PASSWORD, invite_user, make_client_company
 
 
@@ -40,6 +46,93 @@ def test_upgrade_and_suspend(client, owner):
 def test_owner_cannot_suspend_itself(client, owner):
     r = client.put("/api/v1/platform/companies/1/subscription", headers=owner, json={"plan": "enterprise", "status": "suspended"})
     assert r.status_code == 400
+
+
+def delete_company(client, headers, company_id, name):
+    return client.request("DELETE", f"/api/v1/platform/companies/{company_id}", headers=headers, json={"company_name": name})
+
+
+def test_platform_deletes_company_data_and_uploads(client, owner, tenants, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    kept, removed = tenants
+    kept_id = client.get("/api/v1/auth/me", headers=kept).json()["company_id"]
+    removed_user = client.get("/api/v1/auth/me", headers=removed).json()
+    company_id = removed_user["company_id"]
+    user_id = removed_user["id"]
+    now = models.utcnow()
+    with SessionLocal() as db:
+        doc = models.Document(company_id=company_id, original_name="removed.xml", stored_name="removed.xml", size_bytes=1, uploaded_by=user_id)
+        automation = models.Automation(company_id=company_id, name="Removida", action_type="log", created_by=user_id)
+        db.add_all([doc, automation])
+        db.flush()
+        db.add_all([
+            models.CompanyBranding(company_id=company_id),
+            models.Process(company_id=company_id, title="Removido"),
+            models.Integration(company_id=company_id, name="Removida", url="https://example.com"),
+            models.AutomationRun(company_id=company_id, automation_id=automation.id, trigger="manual", status="success"),
+            models.AIMessage(company_id=company_id, user_id=user_id, role="user", content="Removida"),
+            models.Invitation(company_id=company_id, email="invite@example.com", role="member", token_hash="invite-hash", expires_at=now),
+            models.PasswordResetToken(user_id=user_id, token_hash="reset-hash", expires_at=now),
+            models.PlatformAdmin(user_id=user_id),
+            models.CompanyModuleConfig(company_id=company_id),
+            models.EmailInboxConfig(company_id=company_id, workbook_document_id=doc.id, webhook_token="inbox-token"),
+            models.EmailIngestLog(company_id=company_id, document_ids=[doc.id]),
+            models.CompanyAlertConfig(company_id=company_id),
+            models.AlertDeliveryLog(company_id=company_id, event_type="test", channel="email", recipient="test@example.com"),
+        ])
+        db.commit()
+
+    for kind in ("documents", "logos"):
+        (company_dir(kept_id, kind) / "kept").write_bytes(b"kept")
+        (company_dir(company_id, kind) / "removed").write_bytes(b"removed")
+
+    r = delete_company(client, owner, company_id, "Empresa B")
+    assert r.status_code == 204, r.text
+    assert client.get("/api/v1/auth/me", headers=removed).status_code == 401
+    assert client.get("/api/v1/auth/me", headers=kept).status_code == 200
+    assert [c["name"] for c in client.get("/api/v1/platform/companies", headers=owner).json()] == ["Dona da Plataforma", "Empresa A"]
+    with SessionLocal() as db:
+        assert db.get(models.Company, company_id) is None
+        for table in Base.metadata.sorted_tables:
+            if "company_id" in table.c:
+                assert db.execute(select(table).where(table.c.company_id == company_id)).first() is None, table.name
+        assert db.scalar(select(models.PasswordResetToken).where(models.PasswordResetToken.user_id == user_id)) is None
+        assert db.scalar(select(models.PlatformAdmin).where(models.PlatformAdmin.user_id == user_id)) is None
+        assert db.scalar(select(models.AuditLog).where(models.AuditLog.action == "platform.company_deleted"))
+    for kind in ("documents", "logos"):
+        assert not (tmp_path / kind / str(company_id)).exists()
+        assert (tmp_path / kind / str(kept_id) / "kept").read_bytes() == b"kept"
+    assert not list(tmp_path.glob(".company-deletion-*"))
+
+    replacement = make_client_company(client, owner, "Nova empresa", removed_user["email"])
+    assert client.get("/api/v1/auth/me", headers=replacement).json()["id"] == user_id
+    assert client.get("/api/v1/auth/me", headers=removed).status_code == 401
+
+
+def test_company_deletion_rejects_wrong_name(client, owner, tenants):
+    company_id = client.get("/api/v1/auth/me", headers=tenants[0]).json()["company_id"]
+    r = delete_company(client, owner, company_id, "empresa A")
+    assert r.status_code == 400 and "não corresponde" in r.json()["detail"]
+    assert client.get("/api/v1/auth/me", headers=tenants[0]).status_code == 200
+
+
+def test_platform_cannot_delete_own_company_or_demo(client, owner, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
+    demo = client.post("/api/v1/auth/demo-login").json()["user"]
+    companies = client.get("/api/v1/platform/companies", headers=owner).json()
+    assert {c["id"] for c in companies} == {client.get("/api/v1/auth/me", headers=owner).json()["company_id"], demo["company_id"]}
+    for company in companies:
+        assert company["can_delete"] is False
+        r = delete_company(client, owner, company["id"], company["name"])
+        assert r.status_code == 400
+    assert client.get("/api/v1/platform/companies", headers=owner).json() == companies
+
+
+def test_company_admin_cannot_delete_other_company(client, owner, tenants):
+    company_id = client.get("/api/v1/auth/me", headers=tenants[1]).json()["company_id"]
+    r = delete_company(client, tenants[0], company_id, "Empresa B")
+    assert r.status_code == 403
+    assert client.get("/api/v1/auth/me", headers=tenants[1]).status_code == 200
 
 
 def test_duplicate_client_email(client, owner):

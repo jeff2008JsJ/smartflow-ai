@@ -1,5 +1,5 @@
 import React, { FormEvent, useState } from 'react'
-import { Building2, Pencil, Plus } from 'lucide-react'
+import { Building2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, fmtDate } from '../api'
 import { Alert, Badge, Field, Loading, Modal, PageHead, useAsync } from '../ui'
 
@@ -12,6 +12,9 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
   const billing = useAsync<any>(() => api('/api/v1/billing/status'))
   const [creating, setCreating] = useState<typeof NEW | null>(null)
   const [editing, setEditing] = useState<any>(null)
+  const [deleting, setDeleting] = useState<{ id: number; name: string; billing_provider?: string } | null>(null)
+  const [confirmation, setConfirmation] = useState('')
+  const [isDeleting, setIsDeleting] = useState(false)
   const [error, setError] = useState('')
   const planOptions = plans.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)
 
@@ -27,6 +30,18 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
       setEditing(null); list.reload(); onModulesChanged?.()
     }
     catch (err: any) { setError(err.message) }
+  }
+  async function removeCompany(e: FormEvent) {
+    e.preventDefault()
+    if (!deleting || isDeleting || confirmation !== deleting.name) return
+    setError('')
+    setIsDeleting(true)
+    try {
+      await api(`/api/v1/platform/companies/${deleting.id}`, { method: 'DELETE', json: { company_name: confirmation } })
+      setDeleting(null)
+      list.reload()
+    } catch (err: any) { setError(err.message) }
+    finally { setIsDeleting(false) }
   }
   const total = list.data?.length ?? 0
   const active = list.data?.filter(c => c.status === 'active').length ?? 0
@@ -57,14 +72,16 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
         Configure <code>ASAAS_API_KEY</code> / <code>ASAAS_WEBHOOK_TOKEN</code> para Pix, boleto e cartão em reais ou <code>STRIPE_SECRET_KEY</code> para cobrança via Stripe.
       </p>
     </div>}
-    <Alert>{!creating && !editing ? error || list.error : ''}</Alert>
+    <Alert>{!creating && !editing && !deleting ? error || list.error : ''}</Alert>
     {!list.data ? <Loading /> : <div className="table-card"><table><thead><tr><th>Empresa</th><th>Plano</th><th>Cobrança</th><th>Situação</th><th>Módulos</th><th>Usuários</th><th>Automações</th><th>Documentos</th><th>IA no mês</th><th>Cliente desde</th><th /></tr></thead><tbody>
       {list.data.map(c => <tr key={c.id}><td><strong><Building2 size={14} /> {c.name}</strong>{c.notes && <small className="muted block">{c.notes}</small>}</td><td>{c.plan_name}</td>
         <td>{c.billing_provider === 'asaas' ? <Badge tone="info">Asaas (R$)</Badge> : c.billing_provider === 'stripe' ? <Badge tone="info">Stripe</Badge> : <Badge>Manual</Badge>}</td>
         <td><Badge tone={STATUS[c.status][1]}>{STATUS[c.status][0]}</Badge></td>
         <td>{c.enabled_modules?.nfe_validator ? <Badge tone="info">Validador NF-e</Badge> : <Badge>Padrão</Badge>}</td>
         <td>{c.usage.users}/{c.limits.users ?? '∞'}</td><td>{c.usage.automations}/{c.limits.automations ?? '∞'}</td><td>{c.usage.documents}/{c.limits.documents ?? '∞'}</td><td>{c.usage.ai_messages_month}/{c.limits.ai_messages_month ?? '∞'}</td>
-        <td>{fmtDate(c.created_at)}</td><td className="row-actions"><button className="icon-button" title="Editar assinatura e módulos" onClick={() => { setError(''); setEditing({ ...c, current_period_end: c.current_period_end ?? '', nfe_validator: Boolean(c.enabled_modules?.nfe_validator) }) }}><Pencil size={16} /></button></td></tr>)}
+        <td>{fmtDate(c.created_at)}</td><td className="row-actions"><button className="icon-button" title="Editar assinatura e módulos" onClick={() => { setError(''); setEditing({ ...c, current_period_end: c.current_period_end ?? '', nfe_validator: Boolean(c.enabled_modules?.nfe_validator) }) }}><Pencil size={16} /></button>
+          {c.can_delete && <button className="icon-button danger" title="Excluir empresa" aria-label={`Excluir empresa ${c.name}`} onClick={() => { setError(''); setConfirmation(''); setDeleting(c) }}><Trash2 size={16} /></button>}
+        </td></tr>)}
     </tbody></table></div>}
     {creating && <Modal title="Novo cliente" onClose={() => setCreating(null)}><form className="form-grid" onSubmit={create}>
       <Field label="Nome da empresa"><input className="settings-input" required minLength={2} value={creating.company_name} onChange={e => setCreating({ ...creating, company_name: e.target.value })} /></Field>
@@ -88,5 +105,19 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
       <Alert>{error}</Alert>
       <div className="modal-actions"><button type="button" className="secondary-action" onClick={() => setEditing(null)}>Cancelar</button><button className="primary-action">Salvar</button></div>
     </form></Modal>}
+    {deleting && <Modal title={`Excluir empresa · ${deleting.name}`} onClose={() => { if (!isDeleting) { setDeleting(null); setError('') } }}>
+      <form className="form-grid" onSubmit={removeCompany}>
+        <p>A empresa <strong>{deleting.name}</strong>, seus usuários, dados e arquivos serão excluídos permanentemente. Esta ação não pode ser desfeita.</p>
+        {deleting.billing_provider && <p>A exclusão não cancela cobranças no gateway de pagamento.</p>}
+        <Field label="Digite o nome da empresa para confirmar">
+          <input className="settings-input" autoComplete="off" value={confirmation} disabled={isDeleting} onChange={e => setConfirmation(e.target.value)} />
+        </Field>
+        <Alert>{error}</Alert>
+        <div className="modal-actions">
+          <button type="button" className="secondary-action" disabled={isDeleting} onClick={() => { setDeleting(null); setError('') }}>Cancelar</button>
+          <button className="primary-action danger-action" disabled={isDeleting || confirmation !== deleting.name}>{isDeleting ? 'Excluindo...' : 'Excluir empresa'}</button>
+        </div>
+      </form>
+    </Modal>}
   </section>
 }

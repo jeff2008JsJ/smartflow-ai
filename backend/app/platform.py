@@ -5,11 +5,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.company_modules import RPTG_NFE_PRESET, get_company_config, save_company_config
 from app.database import get_db
+from app.demo import DEMO_USER_EMAIL
 from app.deps import audit, current_user, platform_admin, require_role
 from app.models import Company, Subscription, User
 from app.plans import PLANS, get_subscription, usage
-from app.schemas import ClientCreate, SubscriptionUpdate
+from app.schemas import ClientCreate, CompanyDelete, SubscriptionUpdate
 from app.security import hash_password
+from app.storage import stage_company_uploads
 
 router = APIRouter(prefix="/api/v1", tags=["Administração SaaS"])
 
@@ -66,9 +68,15 @@ def update_company_modules(company_id: int, payload: CompanyModulesUpdate, admin
     return company_view(db, company)
 
 
+def demo_company_id(db: Session) -> int | None:
+    return db.scalar(select(User.company_id).where(User.email == DEMO_USER_EMAIL))
+
+
 @router.get("/platform/companies")
 def list_companies(admin: User = Depends(platform_admin), db: Session = Depends(get_db)):
-    return [company_view(db, c) for c in db.scalars(select(Company).order_by(Company.id))]
+    protected_ids = {admin.company_id, demo_company_id(db)}
+    return [{**company_view(db, c), "can_delete": c.id not in protected_ids}
+            for c in db.scalars(select(Company).order_by(Company.id))]
 
 
 @router.post("/platform/companies", status_code=201)
@@ -84,6 +92,25 @@ def create_client(payload: ClientCreate, admin: User = Depends(platform_admin), 
     db.commit()
     db.refresh(company)
     return company_view(db, company)
+
+
+@router.delete("/platform/companies/{company_id}", status_code=204)
+def delete_company(company_id: int, payload: CompanyDelete, admin: User = Depends(platform_admin), db: Session = Depends(get_db)):
+    company = db.get(Company, company_id, with_for_update=True)
+    if not company:
+        raise HTTPException(status_code=404, detail="Empresa não encontrada.")
+    if company.id == admin.company_id:
+        raise HTTPException(status_code=400, detail="Você não pode excluir a empresa da administração da plataforma.")
+    if company.id == demo_company_id(db):
+        raise HTTPException(status_code=400, detail="Você não pode excluir a empresa de demonstração.")
+    if payload.company_name != company.name:
+        raise HTTPException(status_code=400, detail="O nome informado não corresponde ao nome da empresa.")
+
+    audit(db, admin, "platform.company_deleted", f"{company.id}: {company.name}")
+    db.delete(company)
+    db.flush()
+    with stage_company_uploads(company_id):
+        db.commit()
 
 
 @router.put("/platform/companies/{company_id}/subscription")
