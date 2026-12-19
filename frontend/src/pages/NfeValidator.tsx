@@ -358,6 +358,9 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
 
   function renderSingleDetails(res: ValidationResult) {
     const protocol = res.summary.sefaz_protocol
+    const issuerMessage = protocol?.environment === 'homologation' && res.decision === 'LIBERAR'
+      ? res.sta_message.replace('A NF já foi emitida na SEFAZ, conforme o protocolo no XML.', 'A NF está liberada para emissão/coleta.')
+      : res.sta_message
     return <>
       <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16, borderLeft: `5px solid ${res.decision === 'LIBERAR' ? '#2e9e6f' : '#d55b5b'}` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -426,12 +429,12 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
         </table>
       </div>}
 
-      {(!protocol || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
+      {(!hasProductionProtocol(protocol) || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <strong>{res.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
-          <button type="button" className="secondary-action" onClick={() => copyStaMessage(res.sta_message)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
+          <button type="button" className="secondary-action" onClick={() => copyStaMessage(issuerMessage)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
         </div>
-        <pre className="doc-preview" style={{ margin: 0 }}>{res.sta_message}</pre>
+        <pre className="doc-preview" style={{ margin: 0 }}>{issuerMessage}</pre>
       </div>}
     </>
   }

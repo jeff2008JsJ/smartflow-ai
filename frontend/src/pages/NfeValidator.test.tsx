@@ -79,6 +79,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(screen.getByText('135260000000001')).toBeVisible()
     expect(screen.getByText(/Recebido em/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Autorizar emissão na SEFAZ' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copiar mensagem' })).not.toBeInTheDocument()
 
     const select = await screen.findByLabelText('Transportadora para coleta')
     await waitFor(() => expect(select).toHaveValue('11'))
@@ -92,8 +93,12 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(fetch).toHaveBeenCalledWith('/api/v1/pickups/from-nfe/2/email/12', expect.objectContaining({ method: 'POST' }))
   })
 
-  it('labels a homologation protocol without blocking production emission approval', async () => {
+  it.each([
+    'A NF está liberada para emissão/coleta.',
+    'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',
+  ])('shows and copies the release message for a homologation protocol with saved text: %s', async savedMessage => {
     const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const path = String(input)
       if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
@@ -103,7 +108,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
       if (path.endsWith('/validations/2')) return jsonResponse({
         validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0,
         summary: { sefaz_protocol: { number: '135260000000001', environment: 'homologation' } },
-        checks: [], items_comparison: [], sta_message: 'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',
+        checks: [], items_comparison: [], sta_message: savedMessage,
       })
       return jsonResponse([])
     })
@@ -113,6 +118,9 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(screen.queryByText('NF-e já emitida na SEFAZ')).not.toBeInTheDocument()
     expect(screen.queryByText('A NF já foi emitida na SEFAZ, conforme o protocolo no XML.')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Autorizar emissão na SEFAZ' })).toBeEnabled()
+    expect(screen.getByText('A NF está liberada para emissão/coleta.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Copiar mensagem' }))
+    expect(writeText).toHaveBeenCalledWith('A NF está liberada para emissão/coleta.')
   })
 
   it('previews and copies a saved divergence email without sending it', async () => {
