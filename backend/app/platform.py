@@ -1,8 +1,9 @@
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
+from app import models
 from app.company_modules import RPTG_NFE_PRESET, get_company_config, save_company_config
 from app.database import get_db
 from app.demo import DEMO_USER_EMAIL
@@ -94,6 +95,40 @@ def create_client(payload: ClientCreate, admin: User = Depends(platform_admin), 
     return company_view(db, company)
 
 
+def delete_company_data(db: Session, company_id: int) -> None:
+    users = select(User.id).where(User.company_id == company_id)
+    documents = select(models.Document.id).where(models.Document.company_id == company_id)
+    automations = select(models.Automation.id).where(models.Automation.company_id == company_id)
+    db.execute(delete(models.AutomationRun).where(or_(
+        models.AutomationRun.company_id == company_id,
+        models.AutomationRun.automation_id.in_(automations),
+    )))
+    for model in (models.PasswordResetToken, models.PlatformAdmin):
+        db.execute(delete(model).where(model.user_id.in_(users)))
+
+    for model in (models.AIMessage, models.AlertDeliveryLog, models.AuditLog, models.Automation,
+                  models.CompanyAlertConfig, models.CompanyBranding, models.CompanyModuleConfig,
+                  models.EmailInboxConfig, models.EmailIngestLog, models.Integration,
+                  models.Invitation, models.Process, Subscription):
+        db.execute(delete(model).where(model.company_id == company_id))
+
+    for column, parent_ids in (
+        (models.EmailInboxConfig.workbook_document_id, documents),
+        (models.AIMessage.user_id, users),
+        (models.AuditLog.user_id, users),
+        (models.Automation.created_by, users),
+        (models.Document.uploaded_by, users),
+        (models.Invitation.created_by, users),
+        (models.Process.created_by, users),
+        (models.Process.owner_id, users),
+    ):
+        db.execute(update(column.class_).where(column.in_(parent_ids)).values({column: None}))
+
+    db.execute(delete(models.Document).where(models.Document.company_id == company_id))
+    db.execute(delete(User).where(User.company_id == company_id))
+    db.execute(delete(Company).where(Company.id == company_id))
+
+
 @router.delete("/platform/companies/{company_id}", status_code=204)
 def delete_company(company_id: int, payload: CompanyDelete, admin: User = Depends(platform_admin), db: Session = Depends(get_db)):
     company = db.get(Company, company_id, with_for_update=True)
@@ -107,7 +142,7 @@ def delete_company(company_id: int, payload: CompanyDelete, admin: User = Depend
         raise HTTPException(status_code=400, detail="O nome informado não corresponde ao nome da empresa.")
 
     audit(db, admin, "platform.company_deleted", f"{company.id}: {company.name}")
-    db.delete(company)
+    delete_company_data(db, company_id)
     db.flush()
     with stage_company_uploads(company_id):
         db.commit()

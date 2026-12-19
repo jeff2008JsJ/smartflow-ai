@@ -1,10 +1,18 @@
-from sqlalchemy import select
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
-from app import models
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import sessionmaker
+
+from app import database, main, models
 from app.config import settings
-from app.database import Base, SessionLocal
+from app.database import Base
 from app.storage import company_dir
-from tests.conftest import PASSWORD, invite_user, make_client_company
+from tests.conftest import PASSWORD, auth, invite_user, make_client_company
 
 
 def test_platform_lists_clients_with_usage(client, owner, tenants):
@@ -52,15 +60,59 @@ def delete_company(client, headers, company_id, name):
     return client.request("DELETE", f"/api/v1/platform/companies/{company_id}", headers=headers, json={"company_name": name})
 
 
-def test_platform_deletes_company_data_and_uploads(client, owner, tenants, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "upload_dir", str(tmp_path))
-    kept, removed = tenants
+@pytest.fixture(params=["current", "pre-deletion-migration", "legacy-no-delete-actions"])
+def deletion_app(request, tmp_path, monkeypatch):
+    db_file = tmp_path / "deletion.db"
+    url = f"sqlite:///{db_file}"
+    engine = create_engine(url, connect_args={"check_same_thread": False})
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    if request.param != "current":
+        alembic_bin = Path(sys.executable).parent / "alembic"
+        alembic = [str(alembic_bin), "upgrade", "0004"]
+        restrictive = request.param == "legacy-no-delete-actions"
+        result = subprocess.run(
+            alembic + (["--sql"] if restrictive else []),
+            cwd=Path(__file__).resolve().parents[1],
+            env={"PATH": str(alembic_bin.parent), "DATABASE_URL": url},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        if restrictive:
+            with sqlite3.connect(db_file) as connection:
+                connection.executescript(result.stdout.replace(" ON DELETE CASCADE", "").replace(" ON DELETE SET NULL", ""))
+            event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == int(restrictive)
+            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0004"
+            fk = connection.exec_driver_sql("PRAGMA foreign_key_list(automation_runs)").all()
+            assert {row[6] for row in fk} == ({"NO ACTION"} if restrictive else {"CASCADE"})
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(main, "SessionLocal", sessions)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(settings, "upload_dir", str(tmp_path / "uploads"))
+    try:
+        with TestClient(main.app) as client:
+            yield client, sessions
+    finally:
+        engine.dispose()
+
+
+def test_platform_deletes_company_data_and_uploads(deletion_app):
+    client, sessions = deletion_app
+    r = client.post("/api/v1/auth/register-company", json={
+        "company_name": "Dona da Plataforma", "name": "Ana Dona", "email": "ana@dona.com", "password": PASSWORD,
+    })
+    assert r.status_code == 201, r.text
+    owner = auth(r.json()["access_token"])
+    kept = make_client_company(client, owner, "Empresa A", "a@empresa-a.com", "pro")
+    removed = make_client_company(client, owner, "Empresa B", "b@empresa-b.com", "pro")
     kept_id = client.get("/api/v1/auth/me", headers=kept).json()["company_id"]
     removed_user = client.get("/api/v1/auth/me", headers=removed).json()
     company_id = removed_user["company_id"]
     user_id = removed_user["id"]
     now = models.utcnow()
-    with SessionLocal() as db:
+    with sessions() as db:
         doc = models.Document(company_id=company_id, original_name="removed.xml", stored_name="removed.xml", size_bytes=1, uploaded_by=user_id)
         automation = models.Automation(company_id=company_id, name="Removida", action_type="log", created_by=user_id)
         db.add_all([doc, automation])
@@ -76,6 +128,8 @@ def test_platform_deletes_company_data_and_uploads(client, owner, tenants, tmp_p
             models.PlatformAdmin(user_id=user_id),
             models.CompanyModuleConfig(company_id=company_id),
             models.EmailInboxConfig(company_id=company_id, workbook_document_id=doc.id, webhook_token="inbox-token"),
+            models.EmailInboxConfig(company_id=kept_id, workbook_document_id=doc.id, webhook_token="kept-inbox-token"),
+            models.AuditLog(company_id=kept_id, user_id=user_id, action="legacy.user_reference"),
             models.EmailIngestLog(company_id=company_id, document_ids=[doc.id]),
             models.CompanyAlertConfig(company_id=company_id),
             models.AlertDeliveryLog(company_id=company_id, event_type="test", channel="email", recipient="test@example.com"),
@@ -91,7 +145,7 @@ def test_platform_deletes_company_data_and_uploads(client, owner, tenants, tmp_p
     assert client.get("/api/v1/auth/me", headers=removed).status_code == 401
     assert client.get("/api/v1/auth/me", headers=kept).status_code == 200
     assert [c["name"] for c in client.get("/api/v1/platform/companies", headers=owner).json()] == ["Dona da Plataforma", "Empresa A"]
-    with SessionLocal() as db:
+    with sessions() as db:
         assert db.get(models.Company, company_id) is None
         for table in Base.metadata.sorted_tables:
             if "company_id" in table.c:
@@ -99,10 +153,13 @@ def test_platform_deletes_company_data_and_uploads(client, owner, tenants, tmp_p
         assert db.scalar(select(models.PasswordResetToken).where(models.PasswordResetToken.user_id == user_id)) is None
         assert db.scalar(select(models.PlatformAdmin).where(models.PlatformAdmin.user_id == user_id)) is None
         assert db.scalar(select(models.AuditLog).where(models.AuditLog.action == "platform.company_deleted"))
+        assert db.scalar(select(models.AuditLog).where(models.AuditLog.action == "legacy.user_reference")).user_id is None
+        assert db.scalar(select(models.EmailInboxConfig).where(models.EmailInboxConfig.company_id == kept_id)).workbook_document_id is None
+    upload_dir = Path(settings.upload_dir)
     for kind in ("documents", "logos"):
-        assert not (tmp_path / kind / str(company_id)).exists()
-        assert (tmp_path / kind / str(kept_id) / "kept").read_bytes() == b"kept"
-    assert not list(tmp_path.glob(".company-deletion-*"))
+        assert not (upload_dir / kind / str(company_id)).exists()
+        assert (upload_dir / kind / str(kept_id) / "kept").read_bytes() == b"kept"
+    assert not list(upload_dir.glob(".company-deletion-*"))
 
     replacement = make_client_company(client, owner, "Nova empresa", removed_user["email"])
     assert client.get("/api/v1/auth/me", headers=replacement).json()["id"] == user_id
