@@ -12,8 +12,24 @@ NFE_EMAIL_DEFAULTS = {
     "reply_recipients": "",
     "correction_subject": "Solicitação de correção — NF-e {nf_number}",
     "correction_body": "Olá, {partner},\n\nIdentificamos as divergências abaixo na NF-e {nf_number}. Por favor, corrija e reenvie para conferência:\n\n{divergences}\n\nObrigado,\n{company}",
-    "approval_subject": "Emissão autorizada — NF-e {nf_number}",
-    "approval_body": "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}",
+    "approval_subject": "Autorização para emitir na SEFAZ — NF-e {nf_number}",
+    "approval_body": (
+        "Olá, {partner},\n\nA prévia da NF-e {nf_number} foi conferida e aprovada. "
+        "Você pode emitir a nota fiscal na SEFAZ.\n\nPróximos passos:\n"
+        "- Emita a NF-e oficial na SEFAZ.\n"
+        "- Responda a este e-mail com o DANFE em PDF e o XML autorizado.\n\nAtenciosamente,\n{company}"
+    ),
+    "pickup_subject": "Solicitação de coleta — {partner} — NF-e {nf_number}",
+    "pickup_body": (
+        "Olá, {carrier_contact},\n\nPor gentileza, programem a coleta conforme os dados abaixo:\n"
+        "- Remetente: {partner}\n"
+        "- Telefone para agendamento: {pickup_phone}\n"
+        "- Coleta: {pickup_address}\n"
+        "- Entrega: {recipient} — {delivery_address}\n"
+        "- NF-e: {nf_number} — Volumes: {volumes} — Peso bruto: {gross_weight}\n\n"
+        "Antes da coleta, entrem em contato com o remetente para informar a data prevista. "
+        "Após o agendamento, confirmem a data respondendo a este e-mail.\n\nAtenciosamente,\n{company}"
+    ),
     "correction_guidelines": "",
     "email_signature": "",
 }

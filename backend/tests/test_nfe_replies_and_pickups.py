@@ -49,6 +49,82 @@ def pickup(client, headers, carrier_id, **overrides):
     return result.json()
 
 
+def test_authorized_xml_exposes_sefaz_protocol_and_cannot_send_emission_email(client, owner, tenants, monkeypatch):
+    a, _ = tenants
+    enable(client, owner, "Empresa A")
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(nfe_replies, "send_email", send)
+    stamp = "2026-12-10T10:16:00-03:00"
+    protocol = (
+        "<protNFe><infProt><chNFe>35261222333444000181550010000004381000004381</chNFe>"
+        f"<dhRecbto>{stamp}</dhRecbto><nProt>135260000000001</nProt><cStat>100</cStat></infProt></protNFe>"
+    )
+    xml = DEMO_XML_VALID.replace("</nfeProc>", protocol + "</nfeProc>")
+    data = validate(client, a, xml=xml)
+    assert data["decision"] == "LIBERAR"
+    expected = {"number": "135260000000001", "received_at": stamp}
+    assert data["summary"]["sefaz_protocol"] == expected
+    assert "já foi emitida" in data["sta_message"]
+    route = f"{NFE}/validations/{data['validation_id']}"
+    assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"] == expected
+    assert client.get(route + "/reply/approval/preview", headers=a).status_code == 409
+    assert client.post(route + "/reply/approval", headers=a).status_code == 409
+    send.assert_not_called()
+
+    rejected = validate(client, a, xml=xml.replace("<cStat>100</cStat>", "<cStat>301</cStat>"))
+    assert rejected["summary"]["sefaz_protocol"] is None
+    preview = client.get(f"{NFE}/validations/{rejected['validation_id']}/reply/approval/preview", headers=a)
+    assert preview.status_code == 200
+    assert "Você pode emitir a nota fiscal na SEFAZ" in preview.json()["text_body"]
+    assert "<li>Responda a este e-mail com o DANFE em PDF e o XML autorizado.</li>" in preview.json()["html_body"]
+    send.assert_not_called()
+
+
+def test_pickup_email_uses_selected_company_carrier_and_logistics_from_xml(client, owner, tenants, monkeypatch):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    match = client.post(f"{PICKUPS}/carriers", headers=a, json={
+        "name": "Transportadora Padrão", "cnpj": "33.444.555/0001-81", "email": "padrao@carrier.example.com",
+    }).json()
+    selected = client.post(f"{PICKUPS}/carriers", headers=a, json={
+        "name": "Transportadora Alternativa", "contact": "Equipe de Coletas",
+        "email": "coletas@carrier.example.com,agenda@carrier.example.com",
+    }).json()
+    foreign = carrier(client, b)
+    xml = DEMO_XML_VALID.replace("</dest>", "</dest><retirada><xLgr>Rua Fictícia</xLgr><nro>10</nro>"
+                                "<xMun>Cidade Exemplo</xMun><UF>SP</UF><fone>11900000000</fone></retirada>"
+                                "<entrega><xLgr>Avenida de Teste</xLgr><nro>20</nro></entrega>")
+    xml = xml.replace("</transp>", "<vol><qVol>1</qVol><pesoB>2.500</pesoB><pesoL>2</pesoL></vol></transp>")
+    data = validate(client, a, xml=xml)
+    route = f"{PICKUPS}/from-nfe/{data['validation_id']}"
+    options = client.get(route + "/email-carriers", headers=a).json()
+    assert {row["id"] for row in options["carriers"]} == {match["id"], selected["id"]}
+    assert options["default_carrier_id"] == match["id"]
+    assert client.get(f"{route}/email/{foreign}/preview", headers=a).status_code == 404
+    assert client.post(f"{route}/email/{selected['id']}", headers=b).status_code == 404
+
+    assert client.put("/api/v1/company/modules", headers=a, json={"nfe_config": {
+        "pickup_subject": "{carrier} | Coleta da NF {nf_number}",
+    }}).status_code == 200
+    email = f"{route}/email/{selected['id']}"
+    preview = client.get(email + "/preview", headers=a).json()
+    assert preview["subject"] == "Transportadora Alternativa | Coleta da NF 000438"
+    for fragment in ("Equipe de Coletas", "Rua Fictícia, 10", "Cidade Exemplo/SP", "Avenida de Teste, 20",
+                     "11900000000", "Volumes: 3", "Peso bruto: 22,5 kg"):
+        assert fragment in preview["text_body"]
+        assert fragment in preview["html_body"]
+    assert "<li>Remetente:" in preview["html_body"]
+    assert preview["mailto"].startswith("mailto:coletas@carrier.example.com,agenda@carrier.example.com?")
+
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(nfe_replies, "send_email", send)
+    assert client.post(email, headers=a).json() == {"delivery": "sent", "mailto": None}
+    assert [call.args[0] for call in send.call_args_list] == ["coletas@carrier.example.com", "agenda@carrier.example.com"]
+    assert all(call.args[1:] == (preview["subject"], preview["text_body"], preview["html_body"])
+               for call in send.call_args_list)
+
+
 def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenants, monkeypatch):
     a, b = tenants
     assert client.get(f"{NFE}/validations", headers=a).status_code == 403

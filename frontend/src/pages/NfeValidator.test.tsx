@@ -28,6 +28,10 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
         validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0, summary: { nf_number: '0002' },
         checks: [], items_comparison: [], reply_status: 'pending', replies: [],
       })
+      if (path.endsWith('/reply/approval/preview')) return jsonResponse({
+        subject: 'Autorização de emissão — NF-e 0002', text_body: 'Pode emitir na SEFAZ.',
+        html_body: '<p>Pode emitir na SEFAZ.</p>', mailto: 'mailto:fiscal@example.com?subject=Autoriza%C3%A7%C3%A3o',
+      })
       if (path.endsWith('/reply/approval')) return jsonResponse({
         reply_status: 'released', reply: { id: 1, delivery: 'sent', recipients: ['fiscal@example.com'],
           subject: 'Emissão autorizada', created_at: '2026-12-19T10:10:00Z' },
@@ -36,10 +40,56 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     })
     render(<NfeValidator />)
     await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
+    await user.click(await screen.findByRole('button', { name: 'Prévia do e-mail' }))
+    expect(await screen.findByTitle('Prévia do e-mail de autorização de emissão')).toHaveAttribute('srcdoc', '<p>Pode emitir na SEFAZ.</p>')
+    expect(screen.getByRole('link', { name: 'Abrir no aplicativo de e-mail' })).toHaveAttribute('href', expect.stringContaining('mailto:fiscal@example.com'))
     await user.click(await screen.findByRole('button', { name: 'Autorizar emissão na SEFAZ' }))
     expect(await screen.findByText('Liberada')).toBeVisible()
     expect(screen.getByText('Enviado via SMTP')).toBeVisible()
     expect(fetch).toHaveBeenCalledWith('/api/v1/nfe/validations/2/reply/approval', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('warns that the NF-e was already issued and sends pickup email to the selected carrier', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true, carrier_pickups: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 2, filename: 'NF-exemplo.xml', created_at: '2026-12-19T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/2')) return jsonResponse({
+        validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0,
+        summary: { nf_number: '0002', sefaz_protocol: { number: '135260000000001', received_at: '2026-12-10T10:16:00-03:00' } },
+        checks: [], items_comparison: [], reply_status: 'pending', replies: [],
+      })
+      if (path.endsWith('/email-carriers')) return jsonResponse({
+        carriers: [{ id: 11, name: 'Transportadora Padrão', email: 'padrao@example.com' },
+          { id: 12, name: 'Transportadora Alternativa', email: 'agenda@example.com' }], default_carrier_id: 11,
+      })
+      if (path.endsWith('/email/12/preview')) return jsonResponse({
+        subject: 'Coleta da NF-e 0002', text_body: 'Agende a coleta.', html_body: '<p>Agende a coleta.</p>',
+        mailto: 'mailto:agenda@example.com?subject=Coleta',
+      })
+      if (path.endsWith('/email/12')) return jsonResponse({ delivery: 'sent', mailto: null })
+      return jsonResponse([])
+    })
+    render(<NfeValidator onPickupCreated={vi.fn()} />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
+    expect(await screen.findByText('NF-e já emitida na SEFAZ')).toBeVisible()
+    expect(screen.getByText('135260000000001')).toBeVisible()
+    expect(screen.getByText(/Recebido em/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Autorizar emissão na SEFAZ' })).not.toBeInTheDocument()
+
+    const select = await screen.findByLabelText('Transportadora para coleta')
+    await waitFor(() => expect(select).toHaveValue('11'))
+    await user.selectOptions(select, '12')
+    expect(screen.getByText('Para: agenda@example.com')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Prévia do e-mail de coleta' }))
+    expect(await screen.findByTitle('Prévia do e-mail de coleta')).toHaveAttribute('srcdoc', '<p>Agende a coleta.</p>')
+    expect(screen.getByRole('link', { name: 'Abrir e-mail de coleta no aplicativo' })).toHaveAttribute('href', 'mailto:agenda@example.com?subject=Coleta')
+    await user.click(screen.getByRole('button', { name: 'Enviar e-mail de coleta' }))
+    expect(await screen.findByText('Enviado via SMTP')).toBeVisible()
+    expect(fetch).toHaveBeenCalledWith('/api/v1/pickups/from-nfe/2/email/12', expect.objectContaining({ method: 'POST' }))
   })
 
   it('previews and copies a saved divergence email without sending it', async () => {

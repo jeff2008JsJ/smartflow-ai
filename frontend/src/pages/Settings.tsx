@@ -259,6 +259,8 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
     ['correction_body', 'Mensagem: divergências para correção', 4000],
     ['approval_subject', 'Assunto: autorização de emissão', 240],
     ['approval_body', 'Mensagem: autorização de emissão', 4000],
+    ['pickup_subject', 'Assunto: solicitação de coleta', 240],
+    ['pickup_body', 'Mensagem: solicitação de coleta', 4000],
     ['correction_guidelines', 'Orientações para correção (opcional; um tópico por linha)', 1000],
     ['email_signature', 'Assinatura de e-mail (opcional)', 1000],
   ] as const
@@ -372,6 +374,7 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
     </div>
     <h4 className="sub-title">Respostas de NF-e por e-mail</h4>
     <p className="page-description">Use {'{nf_number}'}, {'{partner}'}, {'{company}'} e {'{divergences}'} nos modelos. Sem SMTP, a plataforma prepara a mensagem para envio manual.</p>
+    <p className="page-description">No modelo de coleta, use também {'{carrier}'}, {'{carrier_contact}'}, {'{pickup_phone}'}, {'{pickup_address}'}, {'{recipient}'}, {'{delivery_address}'}, {'{volumes}'} e {'{gross_weight}'}. Cadastre os destinatários no módulo Coletas e Transportadoras.</p>
     {emailFields.map(([key, label, limit]) => <Field key={key} label={label}>
       {key.endsWith('_body') || key === 'correction_guidelines' || key === 'email_signature'
         ? <textarea className="settings-input" rows={4} maxLength={limit} value={nfe[key]} onChange={e => set({ [key]: e.target.value })} disabled={!admin} />
