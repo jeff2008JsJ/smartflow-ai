@@ -62,7 +62,7 @@ def test_authorized_xml_exposes_sefaz_protocol_and_cannot_send_emission_email(cl
     xml = DEMO_XML_VALID.replace("</nfeProc>", protocol + "</nfeProc>")
     data = validate(client, a, xml=xml)
     assert data["decision"] == "LIBERAR"
-    expected = {"number": "135260000000001", "received_at": stamp}
+    expected = {"number": "135260000000001", "received_at": stamp, "environment": "production"}
     assert data["summary"]["sefaz_protocol"] == expected
     assert "já foi emitida" in data["sta_message"]
     route = f"{NFE}/validations/{data['validation_id']}"
@@ -78,6 +78,18 @@ def test_authorized_xml_exposes_sefaz_protocol_and_cannot_send_emission_email(cl
     assert "Você pode emitir a nota fiscal na SEFAZ" in preview.json()["text_body"]
     assert "<li>Responda a este e-mail com o DANFE em PDF e o XML autorizado.</li>" in preview.json()["html_body"]
     send.assert_not_called()
+
+    assert client.put("/api/v1/company/modules", headers=a, json={"nfe_config": {
+        "reply_recipients": "fiscal@example.com",
+    }}).status_code == 200
+    test_xml = xml.replace("<infProt>", "<infProt><tpAmb>2</tpAmb>")
+    homologation = validate(client, a, xml=test_xml)
+    assert homologation["summary"]["sefaz_protocol"] == {**expected, "environment": "homologation"}
+    assert "liberada para emissão" in homologation["sta_message"]
+    route = f"{NFE}/validations/{homologation['validation_id']}/reply/approval"
+    assert client.get(route + "/preview", headers=a).status_code == 200
+    assert client.post(route, headers=a).json()["reply_status"] == "released"
+    send.assert_called_once()
 
 
 def test_pickup_email_uses_selected_company_carrier_and_logistics_from_xml(client, owner, tenants, monkeypatch):

@@ -17,7 +17,7 @@ type ValidationResult = {
   decision: 'LIBERAR' | 'CORRIGIR_STA'
   errors_count: number
   warnings_count: number
-  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string } | null }
+  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation' } | null }
   checks: Check[]
   items_comparison: ItemRow[]
   sta_message: string
@@ -63,6 +63,8 @@ type BatchResult = {
 const fmtBrl = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }))
 const isPdfOrImg = (name: string) => /\.(pdf|xml|png|jpe?g|webp|bmp|tiff?)$/i.test(name)
 const isWorkbook = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
+const hasProductionProtocol = (protocol: ValidationResult['summary']['sefaz_protocol']) =>
+  Boolean(protocol && protocol.environment !== 'homologation')
 
 function EmailPreview({ title, preview }: { title: string; preview: ReplyPreview }) {
   const [copyNotice, setCopyNotice] = useState('')
@@ -152,7 +154,7 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
   const [mailto, setMailto] = useState('')
   const [preview, setPreview] = useState<ReplyPreview | null>(null)
   const approved = result.decision === 'LIBERAR'
-  const alreadyIssued = approved && Boolean(result.summary.sefaz_protocol)
+  const alreadyIssued = approved && hasProductionProtocol(result.summary.sefaz_protocol)
   const replyUrl = `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`
   async function send() {
     setBusy(true); setError(''); setMailto('')
@@ -381,7 +383,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
       </div>
 
       {protocol && <div className="settings-card" role="status" style={{ maxWidth: 'none', marginBottom: 16 }}>
-        <Badge tone="warning">NF-e já emitida na SEFAZ</Badge>
+        <Badge tone="warning">{hasProductionProtocol(protocol) ? 'NF-e já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}</Badge>
         <p>Protocolo de autorização no XML: <strong>{protocol.number}</strong>
           {protocol.received_at && <> · Recebido em {new Date(protocol.received_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</>}</p>
       </div>}
@@ -424,7 +426,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
         </table>
       </div>}
 
-      {(!protocol || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
+      {(!hasProductionProtocol(protocol) || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <strong>{res.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
           <button type="button" className="secondary-action" onClick={() => copyStaMessage(res.sta_message)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
@@ -625,7 +627,9 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                   <Badge tone={it.decision === 'LIBERAR' ? 'success' : it.decision === 'ERRO' ? 'warning' : 'danger'}>
                     {it.status_label}
                   </Badge>
-                  {it.result?.summary.sefaz_protocol && <Badge tone="warning">Já emitida na SEFAZ</Badge>}
+                  {it.result?.summary.sefaz_protocol && <Badge tone="warning">
+                    {hasProductionProtocol(it.result.summary.sefaz_protocol) ? 'Já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}
+                  </Badge>}
                 </td>
                 <td><strong>{it.nf_number || '—'}</strong></td>
                 <td>{it.document_name}</td>

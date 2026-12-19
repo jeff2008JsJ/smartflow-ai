@@ -285,7 +285,9 @@ def parse_nfe_xml(xml_text: str) -> dict[str, Any] | None:
     sefaz_protocol = None
     if (protocol_number and protocol_status in ("", "100", "150")
             and (not protocol_key or protocol_key == access_key)):
-        sefaz_protocol = {"number": protocol_number, "received_at": _xml_find_text(root, [*prot_path, "dhRecbto"])}
+        environments = (_xml_find_text(root, [*prot_path, "tpAmb"]), _xml_find_text(inf, ["ide", "tpAmb"]))
+        sefaz_protocol = {"number": protocol_number, "received_at": _xml_find_text(root, [*prot_path, "dhRecbto"]),
+                          "environment": "homologation" if "2" in environments else "production"}
     freight_map = {
         "0": "0 - Por conta do remetente (CIF)",
         "1": "1 - Por conta do destinatário (FOB)",
@@ -856,7 +858,8 @@ def validate_nfe_data(
     sefaz_protocol = nfe.get("sefaz_protocol")
     if decision == "LIBERAR":
         next_step = ("A NF já foi emitida na SEFAZ, conforme o protocolo no XML."
-                     if sefaz_protocol else "A NF está liberada para emissão/coleta.")
+                     if sefaz_protocol and sefaz_protocol["environment"] == "production"
+                     else "A NF está liberada para emissão/coleta.")
         sta_message = (
             f"Olá {sta_name},\n\n"
             f"Conferimos a {nf_label} e os dados fiscais, logísticos e itens estão corretos. "

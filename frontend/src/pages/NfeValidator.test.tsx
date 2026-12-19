@@ -92,6 +92,28 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(fetch).toHaveBeenCalledWith('/api/v1/pickups/from-nfe/2/email/12', expect.objectContaining({ method: 'POST' }))
   })
 
+  it('labels a homologation protocol without blocking production emission approval', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 2, filename: 'NF-exemplo.xml', created_at: '2026-12-19T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/2')) return jsonResponse({
+        validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0,
+        summary: { sefaz_protocol: { number: '135260000000001', environment: 'homologation' } },
+        checks: [], items_comparison: [],
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
+    expect(await screen.findByText('Protocolo de homologação (teste)')).toBeVisible()
+    expect(screen.queryByText('NF-e já emitida na SEFAZ')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Autorizar emissão na SEFAZ' })).toBeEnabled()
+  })
+
   it('previews and copies a saved divergence email without sending it', async () => {
     const user = userEvent.setup()
     const html = '<html><body><table><tr><td>Divergência</td></tr></table></body></html>'
