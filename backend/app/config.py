@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     stripe_webhook_secret: str = ""
     stripe_price_pro: str = ""
     stripe_price_enterprise: str = ""
+    asaas_api_key: str = ""
+    asaas_environment: str = "sandbox"
+    asaas_webhook_token: str = ""
+    asaas_price_pro_brl: float = 199.0
+    asaas_price_enterprise_brl: float = 699.0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @property
@@ -54,6 +59,16 @@ class Settings(BaseSettings):
     @property
     def stripe_configured(self) -> bool:
         return bool(self.stripe_secret_key)
+
+    @property
+    def asaas_configured(self) -> bool:
+        return bool(self.asaas_api_key)
+
+    @property
+    def asaas_base_url(self) -> str:
+        if self.asaas_environment.lower().strip() == "production":
+            return "https://api.asaas.com/v3"
+        return "https://api-sandbox.asaas.com/v3"
 
     @property
     def fallback_configured(self) -> bool:

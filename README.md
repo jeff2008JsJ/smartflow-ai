@@ -43,9 +43,11 @@ MODEL_API_KEY=sua-chave      # dispensado para ollama local
 
 Depois reinicie: `docker compose up -d api`. A chave fica somente no servidor.
 
-### E-mail transacional (SMTP), Stripe e migrações Alembic
+### E-mail transacional (SMTP), Alertas (E-mail/WhatsApp), Cobrança (Asaas e Stripe) e migrações Alembic
 
-- **SMTP (convites e recuperação de senha):** preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` e `SMTP_USE_TLS` no `.env` / `.env.production`. Sem SMTP configurado, os convites continuam gerando o link para cópia manual.
+- **SMTP (convites, recuperação de senha e alertas por e-mail):** preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` e `SMTP_USE_TLS` no `.env` / `.env.production`. Sem SMTP configurado, os convites continuam gerando o link para cópia manual.
+- **Alertas automáticos (E-mail e WhatsApp):** configuráveis por empresa em **Configurações > Alertas** (destinatários de e-mail e canal de WhatsApp compatível com **WhatsApp Cloud API (Meta)**, **Evolution API** ou **Webhook genérico** com token opcional e proteção SSRF em produção). Notifica divergências de NF-e (validação individual, lote ou e-mail) e processos vencidos/próximos do vencimento sem duplicar alertas para o mesmo prazo.
+- **Asaas (Pix, boleto e cartão recorrente em R$):** preencha `ASAAS_API_KEY`, `ASAAS_ENVIRONMENT` (`sandbox` ou `production`), `ASAAS_WEBHOOK_TOKEN`, `ASAAS_PRICE_PRO_BRL` e `ASAAS_PRICE_ENTERPRISE_BRL`, e configure o webhook no painel do Asaas para `https://seu-dominio/api/v1/billing/asaas/webhook` enviando o cabeçalho `asaas-access-token` igual a `ASAAS_WEBHOOK_TOKEN` (eventos: `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `SUBSCRIPTION_DELETED`, `SUBSCRIPTION_INACTIVATED`, `PAYMENT_REFUNDED`).
 - **Stripe (cobrança automática):** preencha `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO` e `STRIPE_PRICE_ENTERPRISE`, e aponte o webhook no painel do Stripe para `https://seu-dominio/api/v1/billing/webhook` (eventos: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`).
 - **Migrações Alembic:** dentro de `backend/`, execute `alembic upgrade head` (ou `docker compose exec api alembic upgrade head`).
 

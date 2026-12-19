@@ -1,10 +1,10 @@
 import React, { FormEvent, useState } from 'react'
-import { Copy, ImageUp, Mail, RefreshCw, Sparkles, Trash2, UserPlus } from 'lucide-react'
+import { Bell, Copy, CreditCard, ImageUp, Mail, RefreshCw, Send, Sparkles, Trash2, UserPlus } from 'lucide-react'
 import { api, assetUrl, AuthResponse, Branding, fmtDate, fmtDateTime, roleLabel, token, upload, User } from '../api'
 import { Alert, Badge, Field, Loading, useAsync } from '../ui'
 import { UsageBars } from './Reports'
 
-type Tab = 'Identidade visual' | 'Módulos' | 'E-mail / Outlook' | 'Usuários' | 'Plano' | 'Minha conta' | 'Auditoria'
+type Tab = 'Identidade visual' | 'Módulos' | 'E-mail / Outlook' | 'Alertas' | 'Usuários' | 'Plano' | 'Minha conta' | 'Auditoria'
 
 function BrandingTab({ user, branding, onSaved }: { user: User; branding: Branding; onSaved: (b: Branding) => void }) {
   const [form, setForm] = useState(branding)
@@ -74,21 +74,80 @@ function UsersTab({ user }: { user: User }) {
   </>
 }
 
+type BillingStatus = {
+  configured: boolean
+  available_plans: string[]
+  has_customer: boolean
+  any_configured?: boolean
+  active_provider?: string
+  stripe?: {
+    configured: boolean
+    available_plans: string[]
+    has_customer: boolean
+    webhook_configured: boolean
+  }
+  asaas?: {
+    configured: boolean
+    environment: 'sandbox' | 'production'
+    available_plans: string[]
+    prices_brl: Record<string, number>
+    has_customer: boolean
+    has_subscription: boolean
+    webhook_configured: boolean
+  }
+}
+
 function PlanTab({ user }: { user: User }) {
   const sub = useAsync(() => api('/api/v1/company/subscription'))
   const plans = useAsync<any[]>(() => api('/api/v1/plans'))
-  const billing = useAsync<{ configured: boolean; available_plans: string[]; has_customer: boolean }>(() => api('/api/v1/billing/status'))
+  const billing = useAsync<BillingStatus>(() => api('/api/v1/billing/status'))
+  const [gatewayOverride, setGatewayOverride] = useState<'asaas' | 'stripe' | null>(null)
+  const [asaasMethod, setAsaasMethod] = useState<'UNDEFINED' | 'PIX' | 'BOLETO' | 'CREDIT_CARD'>('UNDEFINED')
+  const [cpfCnpj, setCpfCnpj] = useState('')
+  const [asaasLink, setAsaasLink] = useState('')
   const [busy, setBusy] = useState(''); const [error, setError] = useState('')
   const [billingMsg] = useState(() => {
     const status = new URLSearchParams(location.search).get('billing')
     if (status) history.replaceState(null, '', location.pathname)
-    return status === 'success' ? 'Assinatura processada! O plano será atualizado automaticamente assim que o Stripe confirmar.' : status === 'cancel' ? 'Checkout cancelado. Nenhuma cobrança foi realizada.' : ''
+    return status === 'success' ? 'Assinatura processada! O plano será atualizado automaticamente assim que o provedor confirmar.' : status === 'cancel' ? 'Checkout cancelado. Nenhuma cobrança foi realizada.' : ''
   })
-  const admin = user.role === 'admin'
-  async function checkout(plan: string) {
-    setBusy(plan); setError('')
+  const admin = user.role === 'admin' && !user.is_demo
+  const stripeCfg = billing.data?.stripe ?? {
+    configured: Boolean(billing.data?.configured),
+    available_plans: billing.data?.available_plans ?? [],
+    has_customer: Boolean(billing.data?.has_customer),
+    webhook_configured: false,
+  }
+  const asaasCfg = billing.data?.asaas ?? {
+    configured: false,
+    environment: 'sandbox' as const,
+    available_plans: [],
+    prices_brl: {},
+    has_customer: false,
+    has_subscription: false,
+    webhook_configured: false,
+  }
+  const gateway: 'asaas' | 'stripe' = gatewayOverride ?? (asaasCfg.configured ? 'asaas' : stripeCfg.configured ? 'stripe' : 'asaas')
+  const setGateway = (g: 'asaas' | 'stripe') => setGatewayOverride(g)
+
+  async function checkoutStripe(plan: string) {
+    setBusy(`stripe:${plan}`); setError(''); setAsaasLink('')
     try { const r = await api<{ checkout_url: string }>('/api/v1/billing/checkout', { method: 'POST', json: { plan } }); window.location.href = r.checkout_url }
     catch (err: any) { setError(err.message); setBusy('') }
+  }
+  async function checkoutAsaas(plan: string) {
+    setBusy(`asaas:${plan}`); setError(''); setAsaasLink('')
+    try {
+      const r = await api<{ checkout_url: string; value_brl: number }>('/api/v1/billing/asaas/checkout', {
+        method: 'POST',
+        json: { plan, billing_type: asaasMethod, cpf_cnpj: cpfCnpj },
+      })
+      if (r.checkout_url) {
+        setAsaasLink(r.checkout_url)
+      }
+      sub.reload(); billing.reload()
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy('') }
   }
   async function openPortal() {
     setBusy('portal'); setError('')
@@ -97,18 +156,67 @@ function PlanTab({ user }: { user: User }) {
   }
   if (!sub.data) return <Loading />
   const s = sub.data
-  const avail = billing.data?.available_plans ?? []
+  const anyConfigured = Boolean(stripeCfg.configured || asaasCfg.configured)
   return <>
     <Alert>{error}</Alert>
     <Alert kind="success">{billingMsg}</Alert>
+    {asaasLink && <div className="settings-card" style={{ borderColor: '#0f766e', background: '#f0fdfa' }}>
+      <strong>Link de pagamento Asaas gerado!</strong>
+      <p className="page-description" style={{ marginTop: 4 }}>Conclua o pagamento via Pix, boleto ou cartão no link seguro do Asaas. O plano é ativado automaticamente após a confirmação.</p>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+        <a className="primary-action" href={asaasLink} target="_blank" rel="noreferrer">Abrir fatura no Asaas</a>
+        <button type="button" className="secondary-action" onClick={() => navigator.clipboard.writeText(asaasLink)}><Copy size={14} /> Copiar link</button>
+      </div>
+    </div>}
     <div className="settings-card"><div className="module-title"><h3>Plano {s.plan_name}</h3><Badge tone={s.status === 'active' ? 'success' : 'warning'}>{({ active: 'Ativa', trial: 'Teste', past_due: 'Pagamento pendente', suspended: 'Suspensa' } as any)[s.status]}</Badge></div>
-      {s.current_period_end && <p className="page-description">Vigente até {fmtDate(s.current_period_end)}</p>}<UsageBars usage={s.usage} limits={s.limits} />
-      {admin && billing.data?.has_customer && <button type="button" className="secondary-action" onClick={openPortal} disabled={busy === 'portal'}>{busy === 'portal' ? 'Abrindo...' : 'Gerenciar assinatura (Stripe)'}</button>}</div>
-    <div className="plan-grid">{plans.data?.map(p => <div key={p.id} className={`settings-card plan ${p.id === s.plan ? 'current' : ''}`}><h3>{p.name}</h3>
-      <strong className="price">{p.price_brl === null ? 'Sob consulta' : p.price_brl === 0 ? 'Grátis' : `R$ ${p.price_brl}/mês`}</strong>
-      <ul>{Object.entries(p.limits).map(([k, v]: any) => <li key={k}>{v ?? 'Ilimitado'} {({ users: 'usuários', automations: 'automações', integrations: 'integrações', documents: 'documentos', storage_mb: 'MB de armazenamento', ai_messages_month: 'mensagens de IA/mês' } as any)[k]}</li>)}</ul>
-      {p.id === s.plan ? <Badge tone="info">Plano atual</Badge> : admin && avail.includes(p.id) && <button type="button" className="primary-action" onClick={() => checkout(p.id)} disabled={busy === p.id}>{busy === p.id ? 'Redirecionando...' : 'Assinar com Stripe'}</button>}</div>)}</div>
-    {!billing.data?.configured && <p className="login-note">Cobrança automática via Stripe ainda não configurada no servidor. Para mudar de plano, entre em contato com o suporte da plataforma.</p>}
+      {s.current_period_end && <p className="page-description">Vigente até {fmtDate(s.current_period_end)}</p>}
+      {billing.data?.active_provider && <p className="page-description">Gateway ativo: <strong>{billing.data.active_provider === 'asaas' ? 'Asaas (Pix / Boleto / Cartão em R$)' : 'Stripe'}</strong></p>}
+      <UsageBars usage={s.usage} limits={s.limits} />
+      {admin && stripeCfg.has_customer && <button type="button" className="secondary-action" onClick={openPortal} disabled={busy === 'portal'}>{busy === 'portal' ? 'Abrindo...' : 'Gerenciar assinatura (Stripe)'}</button>}</div>
+
+    <div className="settings-card">
+      <div className="module-title"><h3><CreditCard size={16} /> Forma de cobrança</h3>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Badge tone={asaasCfg.configured ? 'success' : 'warning'}>Asaas (R$): {asaasCfg.configured ? `Ativo (${asaasCfg.environment === 'production' ? 'Produção' : 'Sandbox'})` : 'Não configurado'}</Badge>
+          <Badge tone={stripeCfg.configured ? 'success' : 'warning'}>Stripe: {stripeCfg.configured ? 'Ativo' : 'Não configurado'}</Badge>
+        </div>
+      </div>
+      <div className="tabs" style={{ marginBottom: 12 }}>
+        <button type="button" className={`tab ${gateway === 'asaas' ? 'active' : ''}`} onClick={() => setGateway('asaas')}>Asaas (Pix, Boleto e Cartão em R$)</button>
+        <button type="button" className={`tab ${gateway === 'stripe' ? 'active' : ''}`} onClick={() => setGateway('stripe')}>Stripe (Cartão recorrente)</button>
+      </div>
+      {gateway === 'asaas' ? (
+        <div className="form-row">
+          <Field label="Meio de pagamento preferido (Asaas)">
+            <select className="settings-input" value={asaasMethod} onChange={e => setAsaasMethod(e.target.value as any)} disabled={!admin}>
+              <option value="UNDEFINED">Cliente escolhe (Pix, Boleto ou Cartão)</option>
+              <option value="PIX">Pix recorrente</option>
+              <option value="BOLETO">Boleto bancário</option>
+              <option value="CREDIT_CARD">Cartão de crédito recorrente</option>
+            </select>
+          </Field>
+          <Field label="CPF ou CNPJ para fatura (opcional)">
+            <input className="settings-input" value={cpfCnpj} onChange={e => setCpfCnpj(e.target.value)} placeholder="Somente números (11 ou 14 dígitos)" maxLength={25} disabled={!admin} />
+          </Field>
+        </div>
+      ) : (
+        <p className="page-description" style={{ margin: 0 }}>Checkout hospedado pela Stripe com assinatura mensal recorrente no cartão e portal de gerenciamento.</p>
+      )}
+    </div>
+
+    <div className="plan-grid">{plans.data?.map(p => {
+      const asaasVal = asaasCfg.prices_brl?.[p.id]
+      return <div key={p.id} className={`settings-card plan ${p.id === s.plan ? 'current' : ''}`}><h3>{p.name}</h3>
+        <strong className="price">{p.price_brl === null ? (asaasVal ? `R$ ${asaasVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}/mês` : 'Sob consulta') : p.price_brl === 0 ? 'Grátis' : `R$ ${(asaasVal ?? p.price_brl).toLocaleString('pt-BR')}/mês`}</strong>
+        <ul>{Object.entries(p.limits).map(([k, v]: any) => <li key={k}>{v ?? 'Ilimitado'} {({ users: 'usuários', automations: 'automações', integrations: 'integrações', documents: 'documentos', storage_mb: 'MB de armazenamento', ai_messages_month: 'mensagens de IA/mês' } as any)[k]}</li>)}</ul>
+        {p.id === s.plan ? <Badge tone="info">Plano atual</Badge> : admin && (
+          gateway === 'asaas'
+            ? (asaasCfg.configured && asaasCfg.available_plans.includes(p.id) && <button type="button" className="primary-action" onClick={() => checkoutAsaas(p.id)} disabled={busy === `asaas:${p.id}`}>{busy === `asaas:${p.id}` ? 'Gerando fatura...' : 'Assinar com Asaas'}</button>)
+            : (stripeCfg.configured && stripeCfg.available_plans.includes(p.id) && <button type="button" className="primary-action" onClick={() => checkoutStripe(p.id)} disabled={busy === `stripe:${p.id}`}>{busy === `stripe:${p.id}` ? 'Redirecionando...' : 'Assinar com Stripe'}</button>)
+        )}</div>
+    })}</div>
+    {user.is_demo && <p className="login-note">Assinatura e alteração de cobrança ficam desabilitadas no modo demonstração.</p>}
+    {!anyConfigured && <p className="login-note">Cobrança automática via Asaas ou Stripe ainda não está configurada no servidor (.env). Para mudar de plano, entre em contato com o suporte da plataforma.</p>}
   </>
 }
 
@@ -404,15 +512,165 @@ function EmailInboxTab({ user }: { user: User }) {
   </>
 }
 
+function AlertsTab({ user }: { user: User }) {
+  const cfgReq = useAsync<any>(() => api('/api/v1/alerts/config'))
+  const logsReq = useAsync<any[]>(() => api('/api/v1/alerts/logs'))
+  const [form, setForm] = useState<any>(null)
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const canEdit = user.role === 'admin' && !user.is_demo
+
+  const current = form ?? (cfgReq.data ? { ...cfgReq.data, whatsapp_token: '' } : null)
+  if (!current) return <Loading />
+
+  const setField = (k: string, v: any) => setForm({ ...current, [k]: v })
+
+  async function save(e: FormEvent) {
+    e.preventDefault(); setSaving(true); setError(''); setNotice('')
+    try {
+      const saved = await api<any>('/api/v1/alerts/config', { method: 'PUT', json: current })
+      setForm({ ...saved, whatsapp_token: '' })
+      cfgReq.reload()
+      setNotice('Configuração de alertas salva com sucesso.')
+    } catch (err: any) { setError(err.message) }
+    finally { setSaving(false) }
+  }
+
+  async function sendTest() {
+    setTesting(true); setError(''); setNotice('')
+    try {
+      const res = await api<{ sent: number; failed: number }>('/api/v1/alerts/test', { method: 'POST' })
+      logsReq.reload()
+      setNotice(`Teste concluído: ${res.sent} enviado(s), ${res.failed} falha(s). Veja o histórico abaixo.`)
+    } catch (err: any) { setError(err.message) }
+    finally { setTesting(false) }
+  }
+
+  const eventLabel: Record<string, string> = {
+    nfe_divergence: 'Divergência de NF-e',
+    process_overdue: 'Processo vencido',
+    process_due_soon: 'Prazo próximo',
+    test: 'Teste manual',
+  }
+
+  return <>
+    <form className="settings-card" onSubmit={save}>
+      <div className="module-title">
+        <h3><Bell size={16} /> Alertas automáticos (E-mail e WhatsApp)</h3>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Badge tone={current.enabled ? 'success' : 'warning'}>{current.enabled ? 'Ativos' : 'Desativados'}</Badge>
+          <Badge tone={current.smtp_configured ? 'success' : 'warning'}>SMTP: {current.smtp_configured ? 'Configurado' : 'Pendente'}</Badge>
+        </div>
+      </div>
+      <p className="page-description">Receba notificações automáticas quando uma NF-e apresentar divergência ou quando processos estiverem próximos do prazo ou vencidos.</p>
+
+      <label className="cookie-row" style={{ marginBottom: 12 }}>
+        <div><strong>Ativar alertas automáticos para esta empresa</strong><span>Quando desligado, nenhum alerta automático será disparado.</span></div>
+        <input type="checkbox" checked={Boolean(current.enabled)} onChange={e => setField('enabled', e.target.checked)} disabled={!canEdit} />
+      </label>
+
+      <h4 className="sub-title" style={{ marginTop: 8 }}>Canais de envio</h4>
+      <label className="cookie-row" style={{ marginBottom: 8 }}>
+        <div><strong>Alertas por E-mail (SMTP)</strong><span>Envia resumo formatado para os e-mails listados abaixo.</span></div>
+        <input type="checkbox" checked={Boolean(current.email_enabled)} onChange={e => setField('email_enabled', e.target.checked)} disabled={!canEdit} />
+      </label>
+      <Field label="Destinatários de e-mail (separados por vírgula)">
+        <input className="settings-input" value={current.email_recipients} onChange={e => setField('email_recipients', e.target.value)} placeholder="fiscal@empresa.com, operacoes@empresa.com" disabled={!canEdit} />
+      </Field>
+
+      <label className="cookie-row" style={{ marginTop: 12, marginBottom: 8 }}>
+        <div><strong>Alertas por WhatsApp (Cloud API, Evolution API ou Webhook)</strong><span>Dispara mensagem automática com proteção contra SSRF em produção.</span></div>
+        <input type="checkbox" checked={Boolean(current.whatsapp_enabled)} onChange={e => setField('whatsapp_enabled', e.target.checked)} disabled={!canEdit} />
+      </label>
+
+      <div className="form-row">
+        <Field label="Provedor de WhatsApp">
+          <select className="settings-input" value={current.whatsapp_provider} onChange={e => setField('whatsapp_provider', e.target.value)} disabled={!canEdit}>
+            <option value="webhook">Webhook genérico (JSON)</option>
+            <option value="whatsapp_cloud">WhatsApp Cloud API (Meta)</option>
+            <option value="evolution">Evolution API</option>
+          </select>
+        </Field>
+        <Field label="Número WhatsApp de destino (DDI + DDD)">
+          <input className="settings-input" value={current.whatsapp_phone} onChange={e => setField('whatsapp_phone', e.target.value)} placeholder="5511999999999" disabled={!canEdit} />
+        </Field>
+      </div>
+      <div className="form-row">
+        <Field label={current.whatsapp_provider === 'whatsapp_cloud' ? 'URL customizada (opcional; padrão Meta Graph)' : 'URL do webhook / endpoint WhatsApp'}>
+          <input className="settings-input" value={current.whatsapp_url} onChange={e => setField('whatsapp_url', e.target.value)} placeholder="https://api.seuprovedor.com/message/sendText" disabled={!canEdit} />
+        </Field>
+        {current.whatsapp_provider === 'whatsapp_cloud' ? (
+          <Field label="Phone Number ID (Meta Cloud API)">
+            <input className="settings-input" value={current.whatsapp_phone_number_id} onChange={e => setField('whatsapp_phone_number_id', e.target.value)} placeholder="123456789012345" disabled={!canEdit} />
+          </Field>
+        ) : (
+          <Field label={current.has_whatsapp_token ? 'Token / API Key (já salvo — preencha para trocar)' : 'Token / API Key (opcional)'}>
+            <input className="settings-input" type="password" value={current.whatsapp_token} onChange={e => setField('whatsapp_token', e.target.value)} placeholder="••••••••" disabled={!canEdit} />
+          </Field>
+        )}
+      </div>
+      {current.whatsapp_provider === 'whatsapp_cloud' && (
+        <Field label={current.has_whatsapp_token ? 'Access Token Meta (já salvo — preencha para trocar)' : 'Access Token Meta'}>
+          <input className="settings-input" type="password" value={current.whatsapp_token} onChange={e => setField('whatsapp_token', e.target.value)} placeholder="EAAG..." disabled={!canEdit} />
+        </Field>
+      )}
+
+      <h4 className="sub-title" style={{ marginTop: 12 }}>Gatilhos automáticos</h4>
+      <label className="cookie-row" style={{ marginBottom: 8 }}>
+        <div><strong>NF-e com divergência ou erro</strong><span>Dispara na validação individual, em lote e na ingestão automática por e-mail.</span></div>
+        <input type="checkbox" checked={Boolean(current.notify_nfe_divergence)} onChange={e => setField('notify_nfe_divergence', e.target.checked)} disabled={!canEdit} />
+      </label>
+      <label className="cookie-row" style={{ marginBottom: 8 }}>
+        <div><strong>Processos vencidos</strong><span>Notifica uma única vez por processo/prazo quando o prazo já passou e o processo não foi concluído.</span></div>
+        <input type="checkbox" checked={Boolean(current.notify_process_overdue)} onChange={e => setField('notify_process_overdue', e.target.checked)} disabled={!canEdit} />
+      </label>
+      <label className="cookie-row" style={{ marginBottom: 8 }}>
+        <div><strong>Processos próximos do vencimento</strong><span>Notifica com antecedência sem duplicar o alerta para o mesmo prazo.</span></div>
+        <input type="checkbox" checked={Boolean(current.notify_process_due_soon)} onChange={e => setField('notify_process_due_soon', e.target.checked)} disabled={!canEdit} />
+      </label>
+      <Field label="Avisar com quantos dias de antecedência (1 a 30)">
+        <input className="settings-input" type="number" min={1} max={30} value={current.due_soon_days} onChange={e => setField('due_soon_days', Number(e.target.value) || 2)} disabled={!canEdit} style={{ maxWidth: 140 }} />
+      </Field>
+
+      {canEdit ? (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+          <button className="primary-action" type="submit" disabled={saving}>{saving ? 'Salvando...' : 'Salvar alertas'}</button>
+          <button className="secondary-action" type="button" onClick={sendTest} disabled={testing}><Send size={14} /> {testing ? 'Enviando teste...' : 'Testar alerta'}</button>
+        </div>
+      ) : (
+        <p className="login-note">{user.is_demo ? 'Alteração e disparo de alertas desabilitados no modo demonstração.' : 'Somente administradores podem alterar a configuração de alertas.'}</p>
+      )}
+      <Alert>{error}</Alert><Alert kind="success">{notice}</Alert>
+    </form>
+
+    <h3 className="sub-title">Histórico de alertas</h3>
+    <div className="table-card"><table><thead><tr><th>Quando</th><th>Evento</th><th>Canal</th><th>Destino</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
+      {!logsReq.data?.length ? <tr><td colSpan={6} className="muted">Nenhum alerta enviado ainda.</td></tr> : logsReq.data.map(l => (
+        <tr key={l.id}>
+          <td>{fmtDateTime(l.created_at)}</td>
+          <td>{eventLabel[l.event_type] ?? l.event_type}</td>
+          <td><Badge tone="info">{l.channel === 'whatsapp' ? 'WhatsApp' : 'E-mail'}</Badge></td>
+          <td>{l.recipient || '—'}</td>
+          <td><Badge tone={l.status === 'sent' ? 'success' : 'danger'}>{l.status === 'sent' ? 'Enviado' : 'Falhou'}</Badge></td>
+          <td style={{ fontSize: 12 }}>{l.detail || '—'}</td>
+        </tr>
+      ))}
+    </tbody></table></div>
+  </>
+}
+
 export default function Settings({ user, branding, onBranding, initialTab, onModulesChanged }: { user: User; branding: Branding | null; onBranding: (b: Branding) => void; initialTab?: Tab; onModulesChanged?: () => void }) {
-  const tabs: Tab[] = ['Identidade visual', 'Módulos', 'E-mail / Outlook', 'Usuários', 'Plano', 'Minha conta', ...(user.role === 'admin' ? ['Auditoria' as Tab] : [])]
+  const tabs: Tab[] = ['Identidade visual', 'Módulos', 'E-mail / Outlook', 'Alertas', 'Usuários', 'Plano', 'Minha conta', ...(user.role === 'admin' ? ['Auditoria' as Tab] : [])]
   const [tab, setTab] = useState<Tab>(initialTab ?? 'Identidade visual')
   return <section className="work-page wide">
-    <div className="section-head"><div><h2>Configurações</h2><p>Marca, módulos, e-mail, equipe, plano e conta da empresa {user.company_name}.</p></div></div>
+    <div className="section-head"><div><h2>Configurações</h2><p>Marca, módulos, e-mail, alertas, equipe, plano e conta da empresa {user.company_name}.</p></div></div>
     <div className="tabs">{tabs.map(t => <button key={t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>{t}</button>)}</div>
     {tab === 'Identidade visual' && (branding ? <BrandingTab user={user} branding={branding} onSaved={onBranding} /> : <Loading />)}
     {tab === 'Módulos' && <ModulesTab user={user} onChanged={onModulesChanged} />}
     {tab === 'E-mail / Outlook' && <EmailInboxTab user={user} />}
+    {tab === 'Alertas' && <AlertsTab user={user} />}
     {tab === 'Usuários' && <UsersTab user={user} />}
     {tab === 'Plano' && <PlanTab user={user} />}
     {tab === 'Minha conta' && <AccountTab user={user} />}

@@ -9,6 +9,7 @@ const NEW = { company_name: '', admin_name: '', admin_email: '', admin_password:
 export default function Platform({ onModulesChanged }: { onModulesChanged?: () => void }) {
   const list = useAsync<any[]>(() => api('/api/v1/platform/companies'))
   const plans = useAsync<any[]>(() => api('/api/v1/plans'))
+  const billing = useAsync<any>(() => api('/api/v1/billing/status'))
   const [creating, setCreating] = useState<typeof NEW | null>(null)
   const [editing, setEditing] = useState<any>(null)
   const [error, setError] = useState('')
@@ -40,9 +41,26 @@ export default function Platform({ onModulesChanged }: { onModulesChanged?: () =
       <div className="metric"><span>Assinaturas ativas</span><strong>{active}</strong><small>{total - active} em outras situações</small></div>
       <div className="metric"><span>Receita mensal estimada</span><strong>R$ {mrr.toLocaleString('pt-BR')}</strong><small>Planos com preço fixo</small></div>
     </section>
+    {billing.data && <div className="settings-card" style={{ marginBottom: 16 }}>
+      <div className="module-title">
+        <h3>Gateways de cobrança</h3>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Badge tone={billing.data.asaas?.configured ? 'success' : 'warning'}>
+            Asaas (Pix, Boleto e Cartão em R$): {billing.data.asaas?.configured ? `Ativo (${billing.data.asaas.environment === 'production' ? 'Produção' : 'Sandbox'})` : 'Não configurado'}
+          </Badge>
+          <Badge tone={billing.data.stripe?.configured ? 'success' : 'warning'}>
+            Stripe (Cartão): {billing.data.stripe?.configured ? 'Ativo' : 'Não configurado'}
+          </Badge>
+        </div>
+      </div>
+      <p className="page-description" style={{ margin: 0 }}>
+        Configure <code>ASAAS_API_KEY</code> / <code>ASAAS_WEBHOOK_TOKEN</code> para Pix, boleto e cartão em reais ou <code>STRIPE_SECRET_KEY</code> para cobrança via Stripe.
+      </p>
+    </div>}
     <Alert>{!creating && !editing ? error || list.error : ''}</Alert>
-    {!list.data ? <Loading /> : <div className="table-card"><table><thead><tr><th>Empresa</th><th>Plano</th><th>Situação</th><th>Módulos</th><th>Usuários</th><th>Automações</th><th>Documentos</th><th>IA no mês</th><th>Cliente desde</th><th /></tr></thead><tbody>
+    {!list.data ? <Loading /> : <div className="table-card"><table><thead><tr><th>Empresa</th><th>Plano</th><th>Cobrança</th><th>Situação</th><th>Módulos</th><th>Usuários</th><th>Automações</th><th>Documentos</th><th>IA no mês</th><th>Cliente desde</th><th /></tr></thead><tbody>
       {list.data.map(c => <tr key={c.id}><td><strong><Building2 size={14} /> {c.name}</strong>{c.notes && <small className="muted block">{c.notes}</small>}</td><td>{c.plan_name}</td>
+        <td>{c.billing_provider === 'asaas' ? <Badge tone="info">Asaas (R$)</Badge> : c.billing_provider === 'stripe' ? <Badge tone="info">Stripe</Badge> : <Badge>Manual</Badge>}</td>
         <td><Badge tone={STATUS[c.status][1]}>{STATUS[c.status][0]}</Badge></td>
         <td>{c.enabled_modules?.nfe_validator ? <Badge tone="info">Validador NF-e</Badge> : <Badge>Padrão</Badge>}</td>
         <td>{c.usage.users}/{c.limits.users ?? '∞'}</td><td>{c.usage.automations}/{c.limits.automations ?? '∞'}</td><td>{c.usage.documents}/{c.limits.documents ?? '∞'}</td><td>{c.usage.ai_messages_month}/{c.limits.ai_messages_month ?? '∞'}</td>

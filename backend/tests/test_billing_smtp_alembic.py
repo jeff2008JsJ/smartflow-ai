@@ -90,9 +90,12 @@ def test_stripe_checkout_portal_and_webhooks(client, owner, monkeypatch):
     monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_123")
     monkeypatch.setattr(settings, "stripe_webhook_secret", "whsec_test_123")
     monkeypatch.setattr(settings, "stripe_price_pro", "price_pro_123")
-    assert client.get("/api/v1/billing/status", headers=c).json() == {
-        "configured": True, "available_plans": ["pro"], "has_customer": False,
-    }
+    st = client.get("/api/v1/billing/status", headers=c).json()
+    assert st["configured"] is True
+    assert st["available_plans"] == ["pro"]
+    assert st["has_customer"] is False
+    assert st["stripe"]["configured"] is True
+    assert st["asaas"]["configured"] is False
 
     with patch.object(billing, "stripe_post", return_value={"url": "https://checkout.stripe.com/sess_1"}) as sp:
         r = client.post("/api/v1/billing/checkout", headers=c, json={"plan": "pro"})

@@ -243,6 +243,18 @@ def _ingest_message(
                     "emitter_name": res["summary"].get("emitter_name", ""),
                     "message": res["sta_message"],
                 })
+                if res.get("decision") != "LIBERAR" and res.get("errors_count", 0) > 0:
+                    from app.alerts import notify_nfe_divergence
+                    divs = [f"{c.get('field', 'Campo')}: {c.get('message') or c.get('detail') or ''}" for c in res.get("checks", []) if c.get("status") == "error"]
+                    notify_nfe_divergence(
+                        db,
+                        company.id,
+                        filename=clean_name,
+                        nf_number=str((res.get("summary") or {}).get("nf_number") or ""),
+                        emitter=str((res.get("summary") or {}).get("emitter_name") or ""),
+                        errors=divs,
+                        source=f"e-mail ({source})",
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Auto NF-e validation failed for %s: %s", clean_name, exc)
                 notes.append(f"{clean_name}: falha na validação NF-e")

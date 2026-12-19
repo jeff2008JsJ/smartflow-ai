@@ -22,8 +22,12 @@ class CompanyModulesUpdate(BaseModel):
 def company_view(db: Session, company: Company) -> dict:
     sub = get_subscription(db, company)
     cfg = get_company_config(db, company.id)
+    billing_provider = sub.billing_provider or (
+        "asaas" if sub.asaas_subscription_id else ("stripe" if sub.stripe_subscription_id else "")
+    )
     return {"id": company.id, "name": company.name, "created_at": company.created_at, "plan": sub.plan, "plan_name": PLANS[sub.plan]["name"],
             "status": sub.status, "current_period_end": sub.current_period_end, "notes": sub.notes,
+            "billing_provider": billing_provider,
             "limits": PLANS[sub.plan]["limits"], "usage": usage(db, company.id),
             "enabled_modules": cfg["enabled_modules"], "nfe_config": cfg["nfe_config"]}
 

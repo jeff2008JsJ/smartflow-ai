@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app import models  # noqa: F401 - registra os modelos SQLAlchemy
 from app.models import Company, PlatformAdmin, Subscription, User
+from app.alerts import router as alerts_router
 from app.auth import router as auth_router
 from app.automations import router as automations_router, scheduler_loop
 from app.assistant import router as assistant_router
@@ -33,10 +34,16 @@ def upgrade_existing_data() -> None:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
     sub_cols = {c["name"] for c in insp.get_columns("subscriptions")}
-    for col in ("stripe_customer_id", "stripe_subscription_id"):
+    for col, col_len in (
+        ("stripe_customer_id", 120),
+        ("stripe_subscription_id", 120),
+        ("asaas_customer_id", 120),
+        ("asaas_subscription_id", 120),
+        ("billing_provider", 20),
+    ):
         if col not in sub_cols:
             with engine.begin() as conn:
-                conn.execute(text(f"ALTER TABLE subscriptions ADD COLUMN {col} VARCHAR(120) NOT NULL DEFAULT ''"))
+                conn.execute(text(f"ALTER TABLE subscriptions ADD COLUMN {col} VARCHAR({col_len}) NOT NULL DEFAULT ''"))
     with SessionLocal() as db:
         if not db.scalar(select(PlatformAdmin.id)):
             first = db.scalar(select(User).where(User.role == "admin").order_by(User.id))
@@ -84,7 +91,7 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (auth_router, branding_router, users_router, processes_router, integrations_router, automations_router,
+for r in (auth_router, alerts_router, branding_router, users_router, processes_router, integrations_router, automations_router,
           documents_router, email_inbox_router, assistant_router, nfe_router, reports_router, platform_router, billing_router):
     app.include_router(r)
 

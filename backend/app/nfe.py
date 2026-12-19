@@ -880,6 +880,18 @@ def validate_nfe(payload: ValidateNfeRequest, user: User = Depends(current_user)
         nfe_config=cfg["nfe_config"],
     )
     audit(db, user, "nfe.validated", f"{nfe_doc.original_name} -> {result['decision']}")
+    if result.get("decision") != "LIBERAR" and result.get("errors_count", 0) > 0:
+        from app.alerts import notify_nfe_divergence
+        divs = [f"{c.get('field', 'Campo')}: {c.get('message') or c.get('detail') or ''}" for c in result.get("checks", []) if c.get("status") == "error"]
+        notify_nfe_divergence(
+            db,
+            user.company_id,
+            filename=nfe_doc.original_name,
+            nf_number=str((result.get("summary") or {}).get("nf_number") or ""),
+            emitter=str((result.get("summary") or {}).get("emitter_name") or ""),
+            errors=divs,
+            source="validação individual",
+        )
     db.commit()
     return result
 
@@ -1038,6 +1050,19 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
         "nfe.validated_batch",
         f"{len(items)} notas -> {approved} liberar, {needs_correction} corrigir, {failed} erro",
     )
+    if needs_correction > 0 or failed > 0:
+        from app.alerts import notify_nfe_divergence
+        for it in items:
+            if it["decision"] != "LIBERAR":
+                notify_nfe_divergence(
+                    db,
+                    user.company_id,
+                    filename=it["document_name"],
+                    nf_number=str(it["nf_number"] or ""),
+                    emitter=str(it["emitter_name"] or ""),
+                    errors=list(it["divergences"] or []),
+                    source="validação em lote",
+                )
     db.commit()
 
     return {

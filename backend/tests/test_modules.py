@@ -846,6 +846,251 @@ def test_nfe_batch_export_xlsx_csv_and_formula_injection_protection(client, tena
     assert ws["B2"].value == "Liberar"
 
 
+def test_alerts_config_ssrf_demo_test_nfe_and_process_dedup(client, tenants, owner, monkeypatch):
+    from datetime import date, timedelta
+    import httpx
+    from app import alerts as alerts_mod
+    from app.config import settings
+
+    a, _b = tenants
+
+    # 1. Modo demo não pode alterar nem disparar alertas
+    demo_r = client.post("/api/v1/auth/demo-login")
+    assert demo_r.status_code == 200
+    demo_h = {"Authorization": f"Bearer {demo_r.json()['access_token']}"}
+    assert client.put("/api/v1/alerts/config", headers=demo_h, json={"enabled": True}).status_code == 403
+    assert client.post("/api/v1/alerts/test", headers=demo_h).status_code == 403
+
+    # 2. Proteção SSRF em produção (allow_private_webhooks=False) bloqueia IP privado/loopback
+    monkeypatch.setattr(settings, "allow_private_webhooks", False)
+    ssrf = client.put(
+        "/api/v1/alerts/config",
+        headers=a,
+        json={
+            "enabled": True,
+            "email_enabled": False,
+            "whatsapp_enabled": True,
+            "whatsapp_provider": "webhook",
+            "whatsapp_url": "http://127.0.0.1:9999/hook",
+        },
+    )
+    assert ssrf.status_code == 422, ssrf.text
+    monkeypatch.setattr(settings, "allow_private_webhooks", True)
+
+    # 3. Salva configuração válida (E-mail + WhatsApp Evolution) e envia alerta de teste com mocks
+    sent_emails: list[tuple[str, str, str]] = []
+    sent_whatsapp: list[tuple[str, dict, dict]] = []
+
+    monkeypatch.setattr(settings, "smtp_host", "smtp.teste.local")
+    monkeypatch.setattr(settings, "smtp_from", "alertas@smartflow.teste")
+    monkeypatch.setattr(alerts_mod, "send_email", lambda to, subj, body, html=None: (sent_emails.append((to, subj, body)) or True))
+
+    class FakeResp:
+        status_code = 200
+        text = '{"ok": true}'
+
+    def fake_post(url, json=None, headers=None, timeout=10, follow_redirects=False):
+        sent_whatsapp.append((url, json or {}, headers or {}))
+        return FakeResp()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    put_r = client.put(
+        "/api/v1/alerts/config",
+        headers=a,
+        json={
+            "enabled": True,
+            "email_enabled": True,
+            "email_recipients": "fiscal@empresa.com, ops@empresa.com",
+            "whatsapp_enabled": True,
+            "whatsapp_provider": "evolution",
+            "whatsapp_url": "https://api.whatsapp.teste/message/sendText",
+            "whatsapp_phone": "5511999999999",
+            "whatsapp_token": "tok-evo-123",
+            "notify_nfe_divergence": True,
+            "notify_process_overdue": True,
+            "notify_process_due_soon": True,
+            "due_soon_days": 3,
+        },
+    )
+    assert put_r.status_code == 200, put_r.text
+    assert put_r.json()["has_whatsapp_token"] is True
+    assert "tok-evo-123" not in put_r.text
+
+    test_r = client.post("/api/v1/alerts/test", headers=a)
+    assert test_r.status_code == 200, test_r.text
+    assert test_r.json()["sent"] == 3  # 2 e-mails + 1 WhatsApp
+    assert test_r.json()["failed"] == 0
+    assert len(sent_emails) == 2
+    assert len(sent_whatsapp) == 1
+    assert sent_whatsapp[0][2].get("apikey") == "tok-evo-123"
+
+    # 4. Divergência de NF-e dispara alerta e NÃO trava a validação mesmo se o WhatsApp falhar
+    comp_a = client.get("/api/v1/auth/me", headers=a).json()["company_id"]
+    en = client.put(
+        f"/api/v1/platform/companies/{comp_a}/modules",
+        headers=owner,
+        json={
+            "enabled_modules": {"nfe_validator": True},
+            "nfe_config": {"recipient_cnpj": "11222333000181", "allowed_ncms": ["84189900"], "require_fob": True},
+        },
+    )
+    assert en.status_code == 200
+
+    def failing_post(*args, **kwargs):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "post", failing_post)
+    xml_bad = """<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe35261222333444000181550010000008881000008881" versao="4.00">
+<ide><nNF>888</nNF><serie>1</serie><dhEmi>2026-12-10T10:00:00-03:00</dhEmi><natOp>Venda</natOp></ide>
+<emit><CNPJ>22333444000181</CNPJ><xNome>Fornecedor Divergente</xNome><enderEmit><UF>SP</UF></enderEmit></emit>
+<dest><CNPJ>11222333000181</CNPJ><xNome>Dest</xNome></dest>
+<det nItem="1"><prod><cProd>P1</cProd><xProd>Item</xProd><NCM>99999999</NCM><CFOP>5949</CFOP><qCom>1</qCom><vUnCom>100.00</vUnCom><vProd>100.00</vProd></prod></det>
+<total><ICMSTot><vProd>100.00</vProd><vNF>100.00</vNF></ICMSTot></total>
+<transp><modFrete>0</modFrete></transp>
+</infNFe></NFe></nfeProc>"""
+    up = client.post("/api/v1/documents", headers=a, files={"file": ("nf_888.xml", xml_bad.encode(), "application/xml")})
+    assert up.status_code == 201
+    val = client.post("/api/v1/nfe/validate", headers=a, json={"nfe_document_id": up.json()["id"]})
+    assert val.status_code == 200
+    assert val.json()["decision"] != "LIBERAR"
+    logs_after_nfe = client.get("/api/v1/alerts/logs", headers=a).json()
+    assert any(l["event_type"] == "nfe_divergence" and l["channel"] == "email" and l["status"] == "sent" for l in logs_after_nfe)
+    assert any(l["event_type"] == "nfe_divergence" and l["channel"] == "whatsapp" and l["status"] == "failed" for l in logs_after_nfe)
+
+    # 5. Agendador de prazos (vencido + próximo do vencimento) sem duplicar alertas
+    monkeypatch.setattr(httpx, "post", fake_post)
+    today = date(2026, 12, 19)
+    p1 = client.post("/api/v1/processes", headers=a, json={"title": "Conferir NF vencida", "priority": "high", "due_date": (today - timedelta(days=2)).isoformat()})
+    p2 = client.post("/api/v1/processes", headers=a, json={"title": "Fechar lote fiscal", "priority": "medium", "due_date": (today + timedelta(days=1)).isoformat()})
+    p3 = client.post("/api/v1/processes", headers=a, json={"title": "Já concluído", "status": "done", "priority": "low", "due_date": (today - timedelta(days=5)).isoformat()})
+    assert p1.status_code == 201 and p2.status_code == 201 and p3.status_code == 201
+
+    first_run = alerts_mod.check_due_process_alerts(today=today)
+    assert first_run == 6  # 2 processos * (2 e-mails + 1 WhatsApp)
+    second_run = alerts_mod.check_due_process_alerts(today=today)
+    assert second_run == 0  # Sem duplicação para o mesmo processo/prazo!
+
+
+def test_asaas_billing_checkout_and_webhook_lifecycle(client, tenants, monkeypatch):
+    import httpx
+    from app.config import settings
+
+    a, _b = tenants
+    comp_a = client.get("/api/v1/auth/me", headers=a).json()["company_id"]
+
+    monkeypatch.setattr(settings, "asaas_api_key", "$aact_sandbox_test_key")
+    monkeypatch.setattr(settings, "asaas_environment", "sandbox")
+    monkeypatch.setattr(settings, "asaas_webhook_token", "wh_asaas_secret_token")
+    monkeypatch.setattr(settings, "asaas_price_pro_brl", 199.0)
+    monkeypatch.setattr(settings, "asaas_price_enterprise_brl", 699.0)
+
+    # 1. Status expõe Asaas configurado em sandbox com valores em BRL
+    st = client.get("/api/v1/billing/status", headers=a)
+    assert st.status_code == 200
+    body = st.json()
+    assert body["asaas"]["configured"] is True
+    assert body["asaas"]["environment"] == "sandbox"
+    assert body["asaas"]["prices_brl"]["pro"] == 199.0
+
+    # 2. Modo demo não pode iniciar checkout Asaas
+    demo_r = client.post("/api/v1/auth/demo-login")
+    demo_h = {"Authorization": f"Bearer {demo_r.json()['access_token']}"}
+    assert client.post("/api/v1/billing/asaas/checkout", headers=demo_h, json={"plan": "pro"}).status_code == 403
+
+    # 3. Checkout Asaas cria cliente, assinatura recorrente e retorna link da fatura
+    calls: list[tuple[str, str, dict | None]] = []
+
+    class FakeAsaasResp:
+        def __init__(self, data):
+            self._data = data
+            self.status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def fake_request(method, url, json=None, params=None, headers=None, timeout=20):
+        assert headers and headers.get("access_token") == "$aact_sandbox_test_key"
+        assert "api-sandbox.asaas.com/v3" in url
+        calls.append((method, url, json))
+        if method == "POST" and url.endswith("/customers"):
+            return FakeAsaasResp({"id": "cus_asaas_001"})
+        if method == "POST" and url.endswith("/subscriptions"):
+            return FakeAsaasResp({"id": "sub_asaas_001"})
+        if method == "GET" and url.endswith("/subscriptions/sub_asaas_001/payments"):
+            return FakeAsaasResp({"data": [{"id": "pay_asaas_001", "invoiceUrl": "https://sandbox.asaas.com/i/pay_asaas_001"}]})
+        raise AssertionError(f"Unexpected Asaas call: {method} {url}")
+
+    monkeypatch.setattr(httpx, "request", fake_request)
+
+    chk = client.post(
+        "/api/v1/billing/asaas/checkout",
+        headers=a,
+        json={"plan": "pro", "billing_type": "PIX", "cpf_cnpj": "11.222.333/0001-81"},
+    )
+    assert chk.status_code == 200, chk.text
+    chk_data = chk.json()
+    assert chk_data["checkout_url"] == "https://sandbox.asaas.com/i/pay_asaas_001"
+    assert chk_data["subscription_id"] == "sub_asaas_001"
+    assert chk_data["value_brl"] == 199.0
+    assert len(calls) == 3
+
+    # 4. Webhook Asaas rejeita token inválido (401)
+    bad_wh = client.post(
+        "/api/v1/billing/asaas/webhook",
+        headers={"asaas-access-token": "wrong"},
+        json={"event": "PAYMENT_CONFIRMED"},
+    )
+    assert bad_wh.status_code == 401
+
+    # 5. Webhook PAYMENT_CONFIRMED ativa o plano pro e grava billing_provider=asaas
+    ok_wh = client.post(
+        "/api/v1/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_asaas_secret_token"},
+        json={
+            "event": "PAYMENT_CONFIRMED",
+            "payment": {
+                "id": "pay_asaas_001",
+                "customer": "cus_asaas_001",
+                "subscription": "sub_asaas_001",
+                "billingType": "PIX",
+                "dueDate": "2026-12-20",
+                "externalReference": f"company:{comp_a}:plan:pro",
+            },
+        },
+    )
+    assert ok_wh.status_code == 200
+    sub_now = client.get("/api/v1/company/subscription", headers=a).json()
+    assert sub_now["plan"] == "pro"
+    assert sub_now["status"] == "active"
+    assert sub_now["billing_provider"] == "asaas"
+
+    # 6. Webhook PAYMENT_OVERDUE marca como past_due
+    ov_wh = client.post(
+        "/api/v1/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_asaas_secret_token"},
+        json={"event": "PAYMENT_OVERDUE", "payment": {"id": "pay_asaas_002", "subscription": "sub_asaas_001"}},
+    )
+    assert ov_wh.status_code == 200
+    assert client.get("/api/v1/company/subscription", headers=a).json()["status"] == "past_due"
+
+    # 7. Webhook SUBSCRIPTION_DELETED faz downgrade para free
+    del_wh = client.post(
+        "/api/v1/billing/asaas/webhook",
+        headers={"asaas-access-token": "wh_asaas_secret_token"},
+        json={"event": "SUBSCRIPTION_DELETED", "subscription": {"id": "sub_asaas_001", "customer": "cus_asaas_001"}},
+    )
+    assert del_wh.status_code == 200
+    sub_end = client.get("/api/v1/company/subscription", headers=a).json()
+    assert sub_end["plan"] == "free"
+    assert sub_end["status"] == "active"
+
+
+
 
 
 

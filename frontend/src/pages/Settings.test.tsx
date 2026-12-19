@@ -116,4 +116,92 @@ describe('Settings (invites & Stripe billing)', () => {
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/company/modules', expect.objectContaining({ method: 'PUT' }))
     })
   })
+
+  it('configures and tests Email/WhatsApp alerts in Alertas tab', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/api/v1/alerts/config') && init?.method === 'PUT') {
+        return jsonResponse({ ...JSON.parse(String(init.body)), has_whatsapp_token: true, smtp_configured: true, allow_private_webhooks: true })
+      }
+      if (url.includes('/api/v1/alerts/config')) {
+        return jsonResponse({
+          enabled: false,
+          email_enabled: true,
+          email_recipients: '',
+          whatsapp_enabled: false,
+          whatsapp_provider: 'webhook',
+          whatsapp_url: '',
+          whatsapp_phone: '',
+          whatsapp_phone_number_id: '',
+          has_whatsapp_token: false,
+          notify_nfe_divergence: true,
+          notify_process_overdue: true,
+          notify_process_due_soon: true,
+          due_soon_days: 2,
+          smtp_configured: true,
+          allow_private_webhooks: true,
+        })
+      }
+      if (url.includes('/api/v1/alerts/test') && init?.method === 'POST') {
+        return jsonResponse({ sent: 1, failed: 0, deliveries: [{ id: 1, channel: 'email', recipient: 'fiscal@empresa.com', status: 'sent', detail: 'OK' }] })
+      }
+      if (url.includes('/api/v1/alerts/logs')) {
+        return jsonResponse([{ id: 1, event_type: 'test', channel: 'email', recipient: 'fiscal@empresa.com', status: 'sent', detail: 'E-mail enviado via SMTP.', created_at: '2026-12-19T12:00:00Z' }])
+      }
+      return jsonResponse([])
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Alertas" />)
+    await user.type(await screen.findByPlaceholderText(/fiscal@empresa\.com/i), 'fiscal@empresa.com')
+    await user.click(screen.getByRole('button', { name: /salvar alertas/i }))
+    expect(await screen.findByText(/configuração de alertas salva/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /testar alerta/i }))
+    expect(await screen.findByText(/teste concluído: 1 enviado/i)).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/alerts/test', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('generates Asaas BRL checkout invoice link in Plano tab', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/api/v1/company/subscription')) {
+        return jsonResponse({
+          plan: 'free',
+          plan_name: 'Gratuito',
+          status: 'active',
+          usage: { users: 1, automations: 0, integrations: 0, documents: 0 },
+          limits: { users: 3, automations: 5, integrations: 2, documents: 50 },
+        })
+      }
+      if (url.includes('/api/v1/plans')) {
+        return jsonResponse([
+          { id: 'free', name: 'Gratuito', price_brl: 0, limits: { users: 3 } },
+          { id: 'pro', name: 'Profissional', price_brl: 199, limits: { users: 20 } },
+        ])
+      }
+      if (url.includes('/api/v1/billing/status')) {
+        return jsonResponse({
+          configured: false,
+          available_plans: [],
+          has_customer: false,
+          stripe: { configured: false, available_plans: [], has_customer: false, webhook_configured: false },
+          asaas: { configured: true, environment: 'sandbox', available_plans: ['pro'], prices_brl: { pro: 199 }, has_customer: false, has_subscription: false, webhook_configured: true },
+        })
+      }
+      if (url.includes('/api/v1/billing/asaas/checkout') && init?.method === 'POST') {
+        return jsonResponse({ checkout_url: 'https://sandbox.asaas.com/i/pay_001', value_brl: 199 })
+      }
+      return jsonResponse([])
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Plano" />)
+    const btn = await screen.findByRole('button', { name: /assinar com asaas/i })
+    await user.click(btn)
+
+    expect(await screen.findByText(/link de pagamento asaas gerado/i)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /abrir fatura no asaas/i })).toHaveAttribute('href', 'https://sandbox.asaas.com/i/pay_001')
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/billing/asaas/checkout', expect.objectContaining({ method: 'POST' }))
+  })
 })

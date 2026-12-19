@@ -65,6 +65,9 @@ class Subscription(Base):
     current_period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     stripe_customer_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     stripe_subscription_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    asaas_customer_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    asaas_subscription_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    billing_provider: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     notes: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
     company = relationship("Company", back_populates="subscription")
@@ -229,6 +232,41 @@ class EmailIngestLog(Base):
     document_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     nfe_results: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="processed", nullable=False)
+    detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    created_at: Mapped[datetime] = Created()
+
+
+class CompanyAlertConfig(Base):
+    __tablename__ = "company_alert_configs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    email_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_recipients: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    whatsapp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    whatsapp_provider: Mapped[str] = mapped_column(String(30), default="webhook", nullable=False)
+    whatsapp_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    whatsapp_phone: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    whatsapp_phone_number_id: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    whatsapp_token: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    notify_nfe_divergence: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_process_overdue: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notify_process_due_soon: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    due_soon_days: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AlertDeliveryLog(Base):
+    __tablename__ = "alert_delivery_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = CompanyFK()
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(160), default="", nullable=False, index=True)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    subject: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="sent", nullable=False)
     detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     created_at: Mapped[datetime] = Created()
 
