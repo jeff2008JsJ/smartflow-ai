@@ -8,6 +8,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app import nfe
 from app.danfe import parse_danfe_layout
+from app.models import Document
 
 
 def _layout(*, protocol="999990000000099 14/02/2028 10:11:12"):
@@ -80,6 +81,48 @@ def test_danfe_does_not_mistake_an_internal_number_or_preview_for_authorization(
     parsed = parse_danfe_layout(_layout(protocol=value) + "\n" + marker)
     protocol = parsed["sefaz_protocol"]
     assert (protocol["environment"] if protocol else None) == environment
+
+
+@pytest.mark.parametrize("outcome", ["ok", "disabled", "provider_error", "invalid_json"])
+def test_danfe_fills_only_missing_fields(monkeypatch, outcome):
+    text = _layout(protocol="").replace("DATA DA EMISSÃO", "EMISSÃO DA NOTA")
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    calls = []
+
+    def model(system, messages):
+        calls.append(messages[0]["content"])
+        assert "issue_date" in system
+        if outcome == "provider_error":
+            raise nfe.ProviderError("unavailable")
+        if outcome == "invalid_json":
+            return "Não é JSON"
+        return '{"issue_date":"2028-02-14","nf_number":"1","icms_total":20,"sefaz_protocol":{"number":"123"}}'
+
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", outcome != "disabled")
+    monkeypatch.setattr(nfe, "call_model", model)
+    extracted = nfe.extract_nfe_document(doc, _pdf(text))
+    assert extracted["nf_number"] == "987"
+    assert extracted["icms_total"] == 0
+    assert extracted["sefaz_protocol"] is None
+    assert bool(calls) == (outcome != "disabled")
+    if outcome == "ok":
+        result = nfe.validate_nfe_data(extracted)
+        assert result["summary"]["issue_date"] == "2028-02-14"
+        assert result["summary"]["ai_extracted_fields"] == ["issue_date"]
+    else:
+        assert extracted["issue_date"] == ""
+        assert "ai_extracted_fields" not in extracted
+
+
+def test_off_pattern_danfe_without_fiscal_sections_uses_ai(monkeypatch):
+    text = "DANFE Nº 987\nEmitido em 14/02/2028"
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", lambda *_: '{"nf_number":"1","issue_date":"2028-02-14","items":[null,{"code":"A"}]}')
+    result = nfe.extract_nfe_document(doc, _pdf(text))
+    assert result["nf_number"] == "987"
+    assert result["ai_extracted_fields"] == ["issue_date", "items"]
+    assert result["items"] == [{"code": "A"}]
 
 
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):

@@ -83,10 +83,9 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
     carrier = _section(lines, _CARRIER, _PRODUCTS, _ADDITIONAL)
     products = [line for page in pages for line in _section(page, _PRODUCTS, _ADDITIONAL)]
     items = [item for line in products if (item := _item(line))]
-    if not recipient or not tax or not items:
-        return None
-
-    header = lines[:next(i for i, line in enumerate(lines) if re.fullmatch(_RECIPIENT, _fold(line).strip()))]
+    header = lines[:next((i for i, line in enumerate(lines)
+                         if any(re.fullmatch(label, _fold(line).strip())
+                                for label in (_RECIPIENT, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL))), len(lines))]
     header_text = "\n".join(header)
     key_match = _ACCESS_KEY.search(header_text)
     key = re.sub(r"\D", "", key_match[0]) if key_match else ""
@@ -100,7 +99,7 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
         _field(header, r"protocolo de autorizacao(?: de uso)?"),
     )
     sefaz_protocol = None
-    if protocol and (not is_preview or homologation):
+    if recipient and protocol and (not is_preview or homologation):
         received_at = ""
         if protocol[2] and protocol[3]:
             time = protocol[3] if protocol[3].count(":") == 2 else protocol[3] + ":00"

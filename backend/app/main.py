@@ -14,6 +14,7 @@ from app.automations import router as automations_router, scheduler_loop
 from app.assistant import router as assistant_router
 from app.billing import router as billing_router
 from app.branding import router as branding_router
+from app.diagnostics import router as diagnostics_router
 from app.documents import router as documents_router
 from app.email_inbox import router as email_inbox_router
 from app.integrations import router as integrations_router
@@ -102,7 +103,7 @@ async def security_headers(request: Request, call_next):
 
 for r in (auth_router, alerts_router, branding_router, users_router, processes_router, integrations_router, automations_router,
           documents_router, email_inbox_router, assistant_router, nfe_router, nfe_replies_router, pickups_router, reports_router,
-          public_pickups_router, platform_router, billing_router):
+          public_pickups_router, platform_router, billing_router, diagnostics_router):
     app.include_router(r)
 
 

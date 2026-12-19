@@ -158,6 +158,26 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(screen.getByText(/Recebido em/)).toBeVisible()
   })
 
+  it('warns when a saved DANFE validation contains values extracted with AI', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 3, filename: 'danfe-exemplo.pdf', created_at: '2028-02-14T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/3')) return jsonResponse({
+        validation_id: 3, decision: 'CORRIGIR_STA', errors_count: 1, warnings_count: 0,
+        summary: { nf_number: '987', ai_extracted_fields: ['issue_date'] },
+        checks: [], items_comparison: [], sta_message: '',
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '3')
+    expect(await screen.findByText('Dados complementados com IA')).toBeVisible()
+  })
+
   it.each([
     'A NF está liberada para emissão/coleta.',
     'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',

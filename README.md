@@ -45,6 +45,8 @@ MODEL_API_KEY=sua-chave      # dispensado para ollama local
 
 Depois reinicie: `docker compose up -d api`. A chave fica somente no servidor.
 
+Na **Central de ajuda → Assistente de diagnóstico**, administradores da empresa podem descrever um problema e verificar SMTP, regras fiscais, provedor de IA, upload, erros recentes e serviços. O provedor recebe apenas tópicos identificados e verificações resumidas, sem o texto livre, credenciais ou logs brutos. Os passos básicos continuam disponíveis sem IA. O diagnóstico não altera a configuração nem o código.
+
 ### E-mail transacional (SMTP), Alertas (E-mail/WhatsApp), Cobrança (Asaas e Stripe) e migrações Alembic
 
 - **SMTP (convites, recuperação de senha e alertas por e-mail):** preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` e `SMTP_USE_TLS` no `.env` / `.env.production`. Sem SMTP configurado, os convites continuam gerando o link para cópia manual.
@@ -54,6 +56,8 @@ Depois reinicie: `docker compose up -d api`. A chave fica somente no servidor.
 - **Migrações Alembic:** dentro de `backend/`, execute `alembic upgrade head` (ou `docker compose exec api alembic upgrade head`).
 
 ### NF-e e coletas
+
+- **DANFE fora do padrão:** se o PDF tiver texto e faltarem campos essenciais após a leitura normal, o Validador envia o texto ao provedor de IA configurado para tentar completar os campos ausentes. O resultado sinaliza a complementação; confira os valores no DANFE antes de usá-los. Sem um provedor disponível, o Validador mantém a leitura normal. A IA não confirma autorização na SEFAZ.
 
 - **Respostas de NF-e:** em **Configurações > Módulos**, informe os destinatários e personalize os modelos. No resultado da validação, a ação correspondente envia as divergências para correção ou informa ao emissor que pode emitir na SEFAZ. O SmartFlow não emite a nota. Os envios ficam no histórico da validação; sem SMTP, é possível abrir a mensagem no aplicativo de e-mail (envio manual não confirmado pela plataforma).
 - **Coletas e Transportadoras:** nas novas empresas, ative o módulo em **Administração SaaS**. Cadastre as transportadoras e acompanhe coletas ou crie um rascunho diretamente de uma NF-e sem divergências. Registre o protocolo, a evolução, contatos e comprovantes; exporte atrasos em Excel ou CSV.
