@@ -321,3 +321,37 @@ def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatc
             report = dict(zip(next(rows), next(rows)))
         assert report["Protocolo SEFAZ"] == "999990000000099"
         assert report["Data do Protocolo"] == "2028-02-14T10:11:12"
+
+
+def test_batch_csv_and_excel_export_the_exact_saved_ai_result(client, tenants, owner, monkeypatch):
+    headers, other = tenants
+    for company_headers in tenants:
+        company_id = client.get("/api/v1/auth/me", headers=company_headers).json()["company_id"]
+        response = client.put(f"/api/v1/platform/companies/{company_id}/modules", headers=owner,
+                              json={"enabled_modules": {"nfe_validator": True}})
+        assert response.status_code == 200
+    text = _layout().replace("DATA DA EMISSÃO", "EMISSÃO DA NOTA")
+    upload = client.post("/api/v1/documents", headers=headers,
+                         files={"file": ("danfe-exemplo.pdf", _pdf(text), "application/pdf")})
+    assert upload.status_code == 201, upload.text
+    doc_id = upload.json()["id"]
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    answers = iter(['{"issue_date":"2028-02-14"}', '{"other_expenses":4}'])
+    monkeypatch.setattr(nfe, "call_model", lambda *_: next(answers))
+    initial, later = [client.post("/api/v1/nfe/validate-batch", headers=headers, json={"nfe_document_ids": [doc_id]}).json()
+                      for _ in range(2)]
+    saved = initial["items"][0]["result"]
+    assert saved["summary"]["ai_extracted_fields"] == ["issue_date"]
+    assert later["items"][0]["result"]["summary"]["ai_extracted_fields"] == ["other_expenses"]
+    rows = [{"document_id": doc_id, "validation_id": saved["validation_id"]}]
+    for fmt in ("csv", "xlsx"):
+        response = client.post("/api/v1/nfe/export-batch", headers=headers, json={"rows": rows, "format": fmt})
+        assert response.status_code == 200, response.text
+        if fmt == "csv":
+            report = next(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")), delimiter=";"))
+        else:
+            cells = load_workbook(io.BytesIO(response.content))["Notas Fiscais"].values
+            report = dict(zip(next(cells), next(cells)))
+        assert report["Campos extraídos com IA"] == "issue_date"
+        assert report["Emissão"] == "2028-02-14"
+    assert client.post("/api/v1/nfe/export-batch", headers=other, json={"rows": rows}).status_code == 404

@@ -22,7 +22,7 @@ from app.config import settings
 from app.danfe import parse_danfe_layout
 from app.database import get_db
 from app.deps import audit, current_user
-from app.models import Document, User
+from app.models import Document, NfeValidation, User
 from app.nfe_replies import record_validation, serialize_validation
 from app.storage import company_dir
 
@@ -133,6 +133,17 @@ class ValidateNfeBatchRequest(BaseModel):
 
 
 class ExportNfeBatchRequest(ValidateNfeBatchRequest):
+    format: Literal["xlsx", "csv"] = "xlsx"
+
+
+class SavedBatchRow(BaseModel):
+    document_id: int
+    validation_id: int | None = None
+    error_detail: str = Field(default="", max_length=1000)
+
+
+class ExportSavedNfeBatchRequest(BaseModel):
+    rows: list[SavedBatchRow] = Field(min_length=1, max_length=100)
     format: Literal["xlsx", "csv"] = "xlsx"
 
 
@@ -1111,6 +1122,46 @@ def _extract_batch_document(doc: Document) -> dict[str, Any] | HTTPException:
         return exc
 
 
+def _batch_item(doc_id: int, filename: str, result: dict | None = None, detail: str = "") -> dict:
+    summary = (result or {}).get("summary") or {}
+    decision = result["decision"] if result else "ERRO"
+    return {
+        "document_id": doc_id,
+        "document_name": filename,
+        "decision": decision,
+        "status_label": {"LIBERAR": "Liberar", "CORRIGIR_STA": "Corrigir", "ERRO": "Erro"}[decision],
+        "nf_number": summary.get("nf_number") or "",
+        "series": summary.get("series") or "",
+        "issue_date": summary.get("issue_date") or "",
+        "emitter_name": summary.get("sta_name") or summary.get("emitter_name") or "",
+        "emitter_cnpj": summary.get("emitter_cnpj") or "",
+        "emitter_uf": summary.get("emitter_uf") or "",
+        "products_total": summary.get("products_total"),
+        "ipi_total": summary.get("ipi_total"),
+        "icms_total": summary.get("icms_total"),
+        "invoice_total": summary.get("invoice_total"),
+        "errors_count": result["errors_count"] if result else 1,
+        "warnings_count": result["warnings_count"] if result else 0,
+        "divergences": [f"{c['field']}: {c['message']}" for c in result["checks"] if c["status"] == "error"]
+        if result else [detail],
+        "error_detail": detail,
+        "result": result,
+    }
+
+
+def _batch_result(items: list[dict]) -> dict:
+    return {
+        "summary": {
+            "total": len(items),
+            "approved": sum(item["decision"] == "LIBERAR" for item in items),
+            "needs_correction": sum(item["decision"] == "CORRIGIR_STA" for item in items),
+            "failed": sum(item["decision"] == "ERRO" for item in items),
+            "total_invoice_value": round(sum(item["invoice_total"] or 0 for item in items), 2),
+        },
+        "items": items,
+    }
+
+
 def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Session, *, record: bool = False) -> dict[str, Any]:
     cfg = get_company_config(db, user.company_id)
     if not cfg["enabled_modules"].get("nfe_validator"):
@@ -1155,36 +1206,10 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
     workbook_refs = _load_workbook_references(wb_bytes, set(workbook_keys.values())) if wb_bytes is not None and workbook_keys else {}
 
     items: list[dict[str, Any]] = []
-    approved = 0
-    needs_correction = 0
-    failed = 0
-    total_invoice_value = 0.0
-
     for doc_id in doc_ids:
         nfe_doc = documents.get(doc_id)
         if nfe_doc is None:
-            failed += 1
-            items.append({
-                "document_id": doc_id,
-                "document_name": f"Documento #{doc_id}",
-                "decision": "ERRO",
-                "status_label": "Erro",
-                "nf_number": "",
-                "series": "",
-                "issue_date": "",
-                "emitter_name": "",
-                "emitter_cnpj": "",
-                "emitter_uf": "",
-                "products_total": None,
-                "ipi_total": None,
-                "icms_total": None,
-                "invoice_total": None,
-                "errors_count": 1,
-                "warnings_count": 0,
-                "divergences": ["Documento não encontrado nesta empresa."],
-                "error_detail": "Documento não encontrado nesta empresa.",
-                "result": None,
-            })
+            items.append(_batch_item(doc_id, f"Documento #{doc_id}", detail="Documento não encontrado nesta empresa."))
             continue
 
         try:
@@ -1202,70 +1227,12 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
             )
             if record:
                 res = serialize_validation(record_validation(db, nfe_doc, res, nfe_data))
-            summary = res["summary"]
-            decision = res["decision"]
-            if decision == "LIBERAR":
-                approved += 1
-                status_label = "Liberar"
-            else:
-                needs_correction += 1
-                status_label = "Corrigir"
-
-            inv_total = summary.get("invoice_total")
-            if isinstance(inv_total, (int, float)):
-                total_invoice_value += float(inv_total)
-
-            divergences = [
-                f"{c['field']}: {c['message']}"
-                for c in res["checks"]
-                if c["status"] == "error"
-            ]
-            items.append({
-                "document_id": nfe_doc.id,
-                "document_name": nfe_doc.original_name,
-                "decision": decision,
-                "status_label": status_label,
-                "nf_number": summary.get("nf_number") or "",
-                "series": summary.get("series") or "",
-                "issue_date": summary.get("issue_date") or "",
-                "emitter_name": summary.get("sta_name") or summary.get("emitter_name") or "",
-                "emitter_cnpj": summary.get("emitter_cnpj") or "",
-                "emitter_uf": summary.get("emitter_uf") or "",
-                "products_total": summary.get("products_total"),
-                "ipi_total": summary.get("ipi_total"),
-                "icms_total": summary.get("icms_total"),
-                "invoice_total": inv_total,
-                "errors_count": res["errors_count"],
-                "warnings_count": res["warnings_count"],
-                "divergences": divergences,
-                "error_detail": "",
-                "result": res,
-            })
+            items.append(_batch_item(nfe_doc.id, nfe_doc.original_name, res))
         except HTTPException as exc:
-            failed += 1
-            detail = str(exc.detail)
-            items.append({
-                "document_id": nfe_doc.id,
-                "document_name": nfe_doc.original_name,
-                "decision": "ERRO",
-                "status_label": "Erro",
-                "nf_number": "",
-                "series": "",
-                "issue_date": "",
-                "emitter_name": "",
-                "emitter_cnpj": "",
-                "emitter_uf": "",
-                "products_total": None,
-                "ipi_total": None,
-                "icms_total": None,
-                "invoice_total": None,
-                "errors_count": 1,
-                "warnings_count": 0,
-                "divergences": [detail],
-                "error_detail": detail,
-                "result": None,
-            })
+            items.append(_batch_item(nfe_doc.id, nfe_doc.original_name, detail=str(exc.detail)))
 
+    batch = _batch_result(items)
+    approved, needs_correction, failed = (batch["summary"][key] for key in ("approved", "needs_correction", "failed"))
     audit(
         db,
         user,
@@ -1287,16 +1254,7 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
                 )
     db.commit()
 
-    return {
-        "summary": {
-            "total": len(items),
-            "approved": approved,
-            "needs_correction": needs_correction,
-            "failed": failed,
-            "total_invoice_value": round(total_invoice_value, 2),
-        },
-        "items": items,
-    }
+    return batch
 
 
 @router.post("/validate-batch")
@@ -1305,8 +1263,32 @@ def validate_nfe_batch(payload: ValidateNfeBatchRequest, user: User = Depends(cu
 
 
 @router.post("/export-batch")
-def export_nfe_batch(payload: ExportNfeBatchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    batch = _run_batch_validation(payload, user, db)
+def export_nfe_batch(payload: ExportSavedNfeBatchRequest | ExportNfeBatchRequest,
+                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if isinstance(payload, ExportSavedNfeBatchRequest):
+        if not get_company_config(db, user.company_id)["enabled_modules"].get("nfe_validator"):
+            raise HTTPException(403, "O módulo Validador NF-e não está ativado para esta empresa.")
+        validation_ids = [row.validation_id for row in payload.rows if row.validation_id is not None]
+        saved = {row.id: row for row in db.scalars(select(NfeValidation).where(
+            NfeValidation.company_id == user.company_id, NfeValidation.id.in_(validation_ids),
+        ))}
+        error_ids = [row.document_id for row in payload.rows if row.validation_id is None]
+        names = dict(db.execute(select(Document.id, Document.original_name).where(
+            Document.company_id == user.company_id, Document.id.in_(error_ids),
+        )).all())
+        items = []
+        for row in payload.rows:
+            if row.validation_id is None:
+                items.append(_batch_item(row.document_id, names.get(row.document_id, f"Documento #{row.document_id}"),
+                                         detail=row.error_detail or "Documento não encontrado nesta empresa."))
+                continue
+            validation = saved.get(row.validation_id)
+            if validation is None or validation.document_id != row.document_id:
+                raise HTTPException(404, "Validação não encontrada. Execute a validação em lote novamente.")
+            items.append(_batch_item(row.document_id, validation.filename, validation.result))
+        batch = _batch_result(items)
+    else:
+        batch = _run_batch_validation(payload, user, db)
     headers = [
         "Arquivo",
         "Status",

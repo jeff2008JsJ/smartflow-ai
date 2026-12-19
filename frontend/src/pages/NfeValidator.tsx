@@ -368,12 +368,16 @@ export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCre
   }
 
   async function exportBatch(format: 'xlsx' | 'csv') {
-    if (!selectedBatchIds.length) return
+    if (!batchResult?.items.length) return
     setExporting(format); setError('')
     try {
       await downloadPost(
         '/api/v1/nfe/export-batch',
-        { ...batchPayload(), format },
+        { rows: batchResult.items.map(item => ({
+          document_id: item.document_id,
+          validation_id: item.result?.validation_id ?? null,
+          error_detail: item.error_detail,
+        })), format },
         format === 'xlsx' ? 'validacao-nfe-lote.xlsx' : 'validacao-nfe-lote.csv',
       )
     } catch (err: any) { setError(err.message) }

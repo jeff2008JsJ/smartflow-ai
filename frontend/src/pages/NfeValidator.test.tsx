@@ -310,7 +310,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
               warnings_count: 0,
               divergences: [],
               error_detail: '',
-              result: null,
+              result: { validation_id: 10, summary: {} },
             },
             {
               document_id: 2,
@@ -331,7 +331,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
               warnings_count: 0,
               divergences: ['NCM dos itens: NCM fora da lista', 'Frete (FOB): Frete não é FOB'],
               error_detail: '',
-              result: null,
+              result: { validation_id: 20, summary: {} },
             },
           ],
         }))
@@ -357,6 +357,11 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     await waitFor(() => {
       const exportCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/v1/nfe/export-batch'))
       expect(exportCalls).toHaveLength(2)
+      for (const [index, format] of ['xlsx', 'csv'].entries()) {
+        expect(JSON.parse(String(exportCalls[index][1]?.body))).toMatchObject({
+          rows: [{ document_id: 1, validation_id: 10 }, { document_id: 2, validation_id: 20 }], format,
+        })
+      }
     })
     expect(createUrl).toHaveBeenCalledTimes(2)
     expect(revokeUrl).toHaveBeenCalledTimes(2)
