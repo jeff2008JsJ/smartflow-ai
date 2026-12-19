@@ -90,10 +90,6 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
             items.append(item)
         elif item := _item(line, _COMPACT_ITEM):
             pending_items.append(item)
-        else:
-            columns = line.split()
-            if len(columns) >= 5 and all(re.fullmatch(_NUMBER, value) for value in columns[-3:]):
-                pending_items.append({"code": columns[0]})
     header = lines[:next((i for i, line in enumerate(lines)
                          if any(re.fullmatch(label, _fold(line).strip())
                                 for label in (_RECIPIENT, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL))), len(lines))]

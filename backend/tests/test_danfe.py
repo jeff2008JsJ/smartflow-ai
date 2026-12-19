@@ -219,6 +219,20 @@ def test_danfe_recovery_matches_the_pending_occurrence_of_a_repeated_code(monkey
     assert result["pending_danfe_items"] == []
 
 
+def test_danfe_description_continuation_with_numbers_is_not_a_pending_item(monkeypatch):
+    text = _layout().replace("ZZ/01        Item fictício", "Descrição complementar 001 002 003\nZZ/01        Item fictício")
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+
+    def unexpected_model(*args):
+        pytest.fail("Description continuations must not trigger product recovery")
+
+    monkeypatch.setattr(nfe, "call_model", unexpected_model)
+    parsed = nfe.extract_nfe_document(doc, _pdf(text))
+    assert [item["code"] for item in parsed["items"]] == ["ABC-4", "ZZ/01"]
+    assert parsed["pending_danfe_items"] == []
+
+
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):
     headers, _ = tenants
     company_id = client.get("/api/v1/auth/me", headers=headers).json()["company_id"]
