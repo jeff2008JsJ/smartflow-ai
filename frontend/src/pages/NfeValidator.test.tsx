@@ -134,6 +134,30 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(fetch).toHaveBeenCalledWith('/api/v1/pickups/from-nfe/2/email/12', expect.objectContaining({ method: 'POST' }))
   })
 
+  it('shows the DANFE authorization protocol even when the NF-e has divergences', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 3, filename: 'danfe-exemplo.pdf', created_at: '2028-02-14T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/3')) return jsonResponse({
+        validation_id: 3, decision: 'CORRIGIR_STA', errors_count: 1, warnings_count: 0,
+        summary: { nf_number: '987', sefaz_protocol: {
+          number: '999990000000099', received_at: '2028-02-14T10:11:12', environment: 'production', source: 'danfe',
+        } },
+        checks: [], items_comparison: [], sta_message: '',
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '3')
+    expect(await screen.findByText('NF-e já emitida na SEFAZ')).toBeVisible()
+    expect(screen.getByText(/Protocolo de autorização no DANFE/)).toHaveTextContent('999990000000099')
+    expect(screen.getByText(/Recebido em/)).toBeVisible()
+  })
+
   it.each([
     'A NF está liberada para emissão/coleta.',
     'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',

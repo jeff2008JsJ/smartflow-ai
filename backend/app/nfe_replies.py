@@ -231,6 +231,8 @@ def render_reply(row: NfeValidation, action: ReplyAction, cfg: dict, company_nam
 def check_reply_action(row: NfeValidation, action: ReplyAction) -> None:
     protocol = row.result["summary"].get("sefaz_protocol")
     if action == "approval" and protocol and protocol.get("environment") != "homologation":
+        if protocol.get("source") == "danfe":
+            raise HTTPException(409, "A NF-e já foi emitida na SEFAZ, conforme o protocolo informado no DANFE.")
         raise HTTPException(409, "A NF-e já foi emitida na SEFAZ, conforme o protocolo informado no XML.")
     if (action == "approval") != (row.result["decision"] == "LIBERAR"):
         raise HTTPException(409, "A ação não é compatível com o resultado da validação.")

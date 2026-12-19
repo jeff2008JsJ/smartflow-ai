@@ -23,7 +23,7 @@ from app.models import Company, Document, EmailInboxConfig, EmailIngestLog, Subs
 from app.nfe import (
     _detect_months_from_text,
     _load_workbook_reference,
-    extract_nfe_structured,
+    extract_nfe_document,
     validate_nfe_data,
 )
 from app.nfe_replies import record_validation
@@ -224,9 +224,9 @@ def _ingest_message(
         db.flush()
         doc_ids.append(doc.id)
 
-        if nfe_enabled and ext in NFE_CANDIDATE_EXTS and doc.extracted_text.strip():
+        if nfe_enabled and ext in NFE_CANDIDATE_EXTS and (ext == ".pdf" or doc.extracted_text.strip()):
             try:
-                nfe_data = extract_nfe_structured(doc.extracted_text)
+                nfe_data = extract_nfe_document(doc, data)
                 wb_ref = None
                 if wb_bytes:
                     months = _detect_months_from_text(
