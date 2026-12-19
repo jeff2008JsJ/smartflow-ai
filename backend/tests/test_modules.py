@@ -867,6 +867,84 @@ def test_nfe_batch_export_xlsx_csv_and_formula_injection_protection(client, tena
     assert ws["B2"].value == "Liberar"
 
 
+def test_nfe_batch_reuses_workbook_and_preserves_order_and_document_results(client, tenants, owner, monkeypatch):
+    import io
+    import json
+    from threading import Barrier
+
+    import openpyxl
+
+    from app import nfe
+    from app.demo import DEMO_XML_VALID
+
+    a, b = tenants
+    company_id = client.get("/api/v1/auth/me", headers=a).json()["company_id"]
+    enabled = client.put(f"/api/v1/platform/companies/{company_id}/modules", headers=owner,
+                         json={"enabled_modules": {"nfe_validator": True}})
+    assert enabled.status_code == 200
+
+    def upload(name, data, headers=a):
+        res = client.post("/api/v1/documents", headers=headers, files={"file": (name, data)})
+        assert res.status_code == 201, res.text
+        return res.json()["id"]
+
+    xml = upload("nfe.xml", DEMO_XML_VALID.encode())
+    first = upload("danfe-1.txt", b"DANFE ficticio 1")
+    second = upload("danfe-2.txt", b"DANFE ficticio 2")
+    foreign = upload("nfe-outra-empresa.xml", DEMO_XML_VALID.encode(), b)
+    empty = upload("nfe-sem-texto.txt", b"   ")
+
+    invoice = nfe.parse_nfe_xml(DEMO_XML_VALID)
+    other_cnpj = "44555666000181"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Chamados"
+    ws.append(["Cabeçalho"])
+    for cnpj, month, total in [(invoice["emitter_cnpj"], "02", 10), (invoice["emitter_cnpj"], "03", 20),
+                               (other_cnpj, "02", 90)]:
+        ws.append([None, f"2026-{month}-10", *([None] * 7), 1, "PEC", "Peça", total, total,
+                   None, None, None, "Aguardando NF", cnpj])
+    buf = io.BytesIO()
+    wb.save(buf)
+    workbook_id = upload("controle.xlsx", buf.getvalue())
+
+    model_calls = Barrier(2, timeout=5)
+
+    def fake_model(system, messages):
+        number = messages[0]["content"].split()[-1]
+        assert number in {"1", "2"}
+        model_calls.wait()
+        return json.dumps({
+            **invoice,
+            "nf_number": number,
+            "emitter_cnpj": invoice["emitter_cnpj"] if number == "1" else other_cnpj,
+            "complementary_info": "02/2026",
+        })
+
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", fake_model)
+    with patch.object(openpyxl, "load_workbook", wraps=openpyxl.load_workbook) as load_workbook:
+        response = client.post("/api/v1/nfe/validate-batch", headers=a, json={
+            "nfe_document_ids": [second, foreign, xml, empty, first, second],
+            "workbook_document_id": workbook_id,
+        })
+
+    assert response.status_code == 200, response.text
+    load_workbook.assert_called_once()
+    batch = response.json()
+    assert batch["summary"]["total"] == 5
+    assert batch["summary"]["failed"] == 2
+    items = batch["items"]
+    assert [item["document_id"] for item in items] == [second, foreign, xml, empty, first]
+    assert items[1]["error_detail"] == "Documento não encontrado nesta empresa."
+    assert "não possui texto extraído" in items[3]["error_detail"]
+    for item, number, total in [(items[0], "2", 90), (items[4], "1", 10)]:
+        assert item["nf_number"] == number
+        assert item["result"]["summary"]["months_checked"] == ["2026-02"]
+        assert item["result"]["summary"]["expected_products_total"] == total
+    assert items[2]["nf_number"] == invoice["nf_number"]
+
+
 def test_alerts_config_ssrf_demo_test_nfe_and_process_dedup(client, tenants, owner, monkeypatch):
     from datetime import date, timedelta
     import httpx
