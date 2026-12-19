@@ -17,7 +17,7 @@ type ValidationResult = {
   decision: 'LIBERAR' | 'CORRIGIR_STA'
   errors_count: number
   warnings_count: number
-  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation' } | null }
+  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation'; source?: 'danfe' } | null }
   checks: Check[]
   items_comparison: ItemRow[]
   sta_message: string
@@ -428,7 +428,7 @@ export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCre
 
       {protocol && <div className="settings-card" role="status" style={{ maxWidth: 'none', marginBottom: 16 }}>
         <Badge tone="warning">{hasProductionProtocol(protocol) ? 'NF-e já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}</Badge>
-        <p>Protocolo de autorização no XML: <strong>{protocol.number}</strong>
+        <p>Protocolo de autorização no {protocol.source === 'danfe' ? 'DANFE' : 'XML'}: <strong>{protocol.number}</strong>
           {protocol.received_at && <> · Recebido em {new Date(protocol.received_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</>}</p>
       </div>}
       {res.validation_id != null && <ValidationActions key={`${res.validation_id}-${historyVersion}`} result={res} onReply={recent.reload} onPickupCreated={onPickupCreated} />}

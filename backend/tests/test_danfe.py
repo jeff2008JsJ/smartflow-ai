@@ -1,0 +1,147 @@
+import csv
+import io
+
+import pytest
+from openpyxl import load_workbook
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from app import nfe
+from app.danfe import parse_danfe_layout
+
+
+def _layout(*, protocol="999990000000099 14/02/2028 10:11:12"):
+    def row(*cells):
+        return "".join(cell.ljust(40) for cell in cells).rstrip()
+
+    return "\n".join([
+        "DANFE  Nº 000.000.987  SÉRIE 003",
+        "IDENTIFICAÇÃO DO EMITENTE",
+        "Oficina Fictícia Alfa",
+        f"{'NATUREZA DE OPERAÇÃO':40}PROTOCOLO DE AUTORIZAÇÃO DE USO",
+        row("Retorno em garantia", protocol),
+        "CNPJ / CPF",
+        "00.000.000/0001-91",
+        "3528 0200 0000 0000 0191 5500 3000 0009 8710 0000 9870",
+        "DESTINATÁRIO / REMETENTE",
+        row("NOME / RAZÃO SOCIAL", "CNPJ / CPF", "DATA DA EMISSÃO"),
+        row("Comprador Fictício Beta", "00.000.000/0002-72", "14/02/2028"),
+        "CÁLCULO DO IMPOSTO",
+        row("BASE DE CÁLCULO DO ICMS", "VALOR DO ICMS", "VALOR DO ICMS SUBST.", "VALOR TOTAL DOS PRODUTOS"),
+        row("0,00", "0,00", "3,00", "20,00"),
+        row("VALOR DO IPI", "VALOR TOTAL DA NOTA"),
+        row("1,25", "21,25"),
+        "TRANSPORTADOR / VOLUMES TRANSPORTADOS",
+        row("RAZÃO SOCIAL", "FRETE POR CONTA", "CNPJ / CPF"),
+        row("Transportadora Fictícia Gama", "1 - DESTINATARIO", "00.000.000/0003-53"),
+        row("QUANTIDADE", "PESO BRUTO (Kg)", "PESO LÍQUIDO (Kg)"),
+        row("2", "4,500", "4,250"),
+        "DADOS DO PRODUTO / SERVIÇOS",
+        "CÓDIGO DO    DESCRIÇÃO DO PRODUTO      NCM / SH  CST  CFOP  UN  QUANT.  VALOR  TOTAL",
+        "ABC-4        Peça fictícia             85011019   0900  5949  UN  2,00  5,00  10,00",
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "DADOS ADICIONAIS",
+        "INFORMAÇÕES COMPLEMENTARES",
+        "Protocolo de autorização interno: 999990000000000",
+    ])
+
+
+def _pdf(text):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=1000, height=600)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Courier"),
+                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+            }),
+        }),
+    })
+    stream = DecodedStreamObject()
+    commands = ["BT /F1 8 Tf 1 0 0 1 10 570 Tm 14 TL"]
+    for line in text.splitlines():
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        commands.append(f"({escaped}) Tj T*")
+    stream.set_data("\n".join([*commands, "ET"]).encode("cp1252"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(("value", "marker", "environment"), [
+    ("", "", None),
+    ("999990000000099 14/02/2028 10:11:12", "SEM VALOR FISCAL", None),
+    ("999990000000099 14/02/2028 10:11:12", "AMBIENTE DE HOMOLOGAÇÃO - SEM VALOR FISCAL", "homologation"),
+])
+def test_danfe_does_not_mistake_an_internal_number_or_preview_for_authorization(value, marker, environment):
+    parsed = parse_danfe_layout(_layout(protocol=value) + "\n" + marker)
+    protocol = parsed["sefaz_protocol"]
+    assert (protocol["environment"] if protocol else None) == environment
+
+
+def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):
+    headers, _ = tenants
+    company_id = client.get("/api/v1/auth/me", headers=headers).json()["company_id"]
+    enabled = client.put(f"/api/v1/platform/companies/{company_id}/modules", headers=owner, json={
+        "enabled_modules": {"nfe_validator": True},
+        "nfe_config": {"recipient_cnpj": "00000000000272", "icms_sp_rate": 18.0, "require_fob": True},
+    })
+    assert enabled.status_code == 200, enabled.text
+    pdf = _pdf(_layout())
+    upload = client.post("/api/v1/documents", headers=headers, files={"file": ("danfe-exemplo.pdf", pdf, "application/pdf")})
+    assert upload.status_code == 201, upload.text
+    doc_id = upload.json()["id"]
+
+    def unexpected_model(*args):
+        pytest.fail("The supported DANFE layout should not require AI")
+
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", unexpected_model)
+    response = client.post("/api/v1/nfe/validate", headers=headers, json={"nfe_document_id": doc_id})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    expected = {
+        "nf_number": "987",
+        "series": "003",
+        "issue_date": "2028-02-14",
+        "emitter_cnpj": "00.000.000/0001-91",
+        "emitter_name": "Oficina Fictícia Alfa",
+        "ipi_total": 1.25,
+        "icms_total": 0.0,
+        "invoice_total": 21.25,
+        "sefaz_protocol": {
+            "number": "999990000000099", "received_at": "2028-02-14T10:11:12",
+            "environment": "production", "source": "danfe",
+        },
+    }
+    assert {key: result["summary"][key] for key in expected} == expected
+    checks = {check["field"]: check for check in result["checks"]}
+    for field in ("CNPJ Emitente", "CNPJ Destinatário", "Natureza de Operação", "Transportadora",
+                  "Quantidade de Volumes", "Peso Líquido e Bruto", "NCM dos Itens", "CST / CSOSN", "Frete (FOB)"):
+        assert checks[field]["status"] == "ok", checks[field]
+    assert checks["Transportadora"]["found"] == "Transportadora Fictícia Gama"
+    assert checks["Natureza de Operação"]["found"] == "Retorno em garantia"
+    assert [(item["code"], item["ncm"], item["cst"]) for item in result["items_comparison"]] == [
+        ("ABC-4", "85011019", "0900"), ("ZZ/01", "85011019", "000"),
+    ]
+    assert result["decision"] == "CORRIGIR_STA"
+    assert "999990000000099 em 14/02/2028 10:11:12" in result["sta_message"]
+
+    batch = client.post("/api/v1/nfe/validate-batch", headers=headers, json={"nfe_document_ids": [doc_id]})
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["items"][0]["result"]["summary"]["sefaz_protocol"] == result["summary"]["sefaz_protocol"]
+    for fmt in ("csv", "xlsx"):
+        exported = client.post("/api/v1/nfe/export-batch", headers=headers, json={
+            "nfe_document_ids": [doc_id], "format": fmt,
+        })
+        assert exported.status_code == 200, exported.text
+        if fmt == "csv":
+            report = next(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig")), delimiter=";"))
+        else:
+            rows = load_workbook(io.BytesIO(exported.content))["Notas Fiscais"].values
+            report = dict(zip(next(rows), next(rows)))
+        assert report["Protocolo SEFAZ"] == "999990000000099"
+        assert report["Data do Protocolo"] == "2028-02-14T10:11:12"

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.assistant import ProviderError, call_model
 from app.company_modules import get_company_config
 from app.config import settings
+from app.danfe import parse_danfe_layout
 from app.database import get_db
 from app.deps import audit, current_user
 from app.models import Document, User
@@ -376,6 +377,25 @@ def extract_nfe_structured(text: str) -> dict[str, Any]:
         except (ProviderError, json.JSONDecodeError, ValueError) as exc:
             logger.warning("AI structured NF-e extraction failed, falling back to regex: %s", exc)
     return _fallback_parse_nfe(text)
+
+
+def extract_nfe_document(doc: Document, data: bytes | None = None) -> dict[str, Any]:
+    if doc.stored_name.lower().endswith(".pdf"):
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+
+        try:
+            if data is None:
+                data = (company_dir(doc.company_id, "documents") / doc.stored_name).read_bytes()
+            reader = PdfReader(io.BytesIO(data))
+            layout = "\n\f\n".join(page.extract_text(extraction_mode="layout") for page in reader.pages[:200])
+        except (OSError, PdfReadError, ValueError):
+            logger.debug("Could not read DANFE PDF layout; using stored text.", exc_info=True)
+        else:
+            parsed = parse_danfe_layout(layout)
+            if parsed is not None:
+                return parsed
+    return extract_nfe_structured(doc.extracted_text)
 
 
 def _detect_months_from_text(text: str) -> list[str]:
@@ -856,14 +876,23 @@ def validate_nfe_data(
     sta_name = (sta or {}).get("fantasia") or nfe.get("emitter_name") or partner_label
 
     sefaz_protocol = nfe.get("sefaz_protocol")
+    protocol_note = ""
+    if sefaz_protocol and sefaz_protocol.get("source") == "danfe":
+        received_at = sefaz_protocol["received_at"]
+        received = f" em {datetime.fromisoformat(received_at):%d/%m/%Y %H:%M:%S}" if received_at else ""
+        label = "Protocolo de homologação" if sefaz_protocol["environment"] == "homologation" else "Protocolo de autorização da SEFAZ"
+        protocol_note = f"{label} informado no DANFE: {sefaz_protocol['number']}{received}.\n\n"
     if decision == "LIBERAR":
-        next_step = ("A NF já foi emitida na SEFAZ, conforme o protocolo no XML."
-                     if sefaz_protocol and sefaz_protocol["environment"] == "production"
-                     else "A NF está liberada para emissão/coleta.")
+        if sefaz_protocol and sefaz_protocol["environment"] == "production":
+            next_step = ("A NF já foi emitida na SEFAZ, conforme o protocolo no DANFE." if protocol_note
+                         else "A NF já foi emitida na SEFAZ, conforme o protocolo no XML.")
+        else:
+            next_step = "A NF está liberada para emissão/coleta."
         sta_message = (
             f"Olá {sta_name},\n\n"
             f"Conferimos a {nf_label} e os dados fiscais, logísticos e itens estão corretos. "
-            f"{next_step}\n\nObrigado!"
+            f"{next_step}\n\n"
+            f"{protocol_note}Obrigado!"
         )
     else:
         bullet_lines = "\n".join(f"- {c['field']}: {c['message']} (encontrado: {c['found']} | esperado: {c['expected']})" for c in errors)
@@ -871,7 +900,8 @@ def validate_nfe_data(
             f"Olá {sta_name},\n\n"
             f"Conferimos a {nf_label} e identificamos as divergências abaixo. "
             f"Por gentileza, realizar os ajustes e reenviar para liberação:\n\n"
-            f"{bullet_lines}\n\nObrigado!"
+            f"{bullet_lines}\n\n"
+            f"{protocol_note}Obrigado!"
         )
 
     return {
@@ -919,7 +949,7 @@ def validate_nfe(payload: ValidateNfeRequest, user: User = Depends(current_user)
     if not nfe_doc or nfe_doc.company_id != user.company_id:
         raise HTTPException(status_code=404, detail="Documento da NF-e não encontrado.")
 
-    nfe_data = extract_nfe_structured(nfe_doc.extracted_text)
+    nfe_data = extract_nfe_document(nfe_doc)
 
     workbook_ref = None
     if payload.workbook_document_id:
@@ -970,9 +1000,9 @@ def _spreadsheet_safe(value: Any) -> Any:
     return value
 
 
-def _extract_batch_document(text: str) -> dict[str, Any] | HTTPException:
+def _extract_batch_document(doc: Document) -> dict[str, Any] | HTTPException:
     try:
-        return extract_nfe_structured(text)
+        return extract_nfe_document(doc)
     except HTTPException as exc:
         return exc
 
@@ -1006,8 +1036,7 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
         ))
     }
     extract_documents = _BATCH_EXTRACTION_POOL.map if settings.assistant_configured and len(documents) > 1 else map
-    texts = (doc.extracted_text for doc in documents.values())
-    extracted = dict(zip(documents, extract_documents(_extract_batch_document, texts)))
+    extracted = dict(zip(documents, extract_documents(_extract_batch_document, documents.values())))
 
     workbook_keys: dict[int, tuple[str, tuple[str, ...]]] = {}
     if wb_bytes is not None:
@@ -1189,7 +1218,14 @@ def export_nfe_batch(payload: ExportNfeBatchRequest, user: User = Depends(curren
         "Valor Total NF",
         "Qtd Divergências",
         "Divergências Encontradas",
+        "Protocolo SEFAZ",
+        "Data do Protocolo",
+        "Ambiente do Protocolo",
     ]
+
+    def protocol_cells(item: dict[str, Any]) -> list[str]:
+        protocol = ((item.get("result") or {}).get("summary") or {}).get("sefaz_protocol") or {}
+        return [_spreadsheet_safe(protocol.get(key) or "") for key in ("number", "received_at", "environment")]
 
     if payload.format == "csv":
         buf = io.StringIO()
@@ -1212,6 +1248,7 @@ def export_nfe_batch(payload: ExportNfeBatchRequest, user: User = Depends(curren
                 f"{item['invoice_total']:.2f}" if item["invoice_total"] is not None else "",
                 item["errors_count"],
                 _spreadsheet_safe(div_text),
+                *protocol_cells(item),
             ])
         return StreamingResponse(
             iter(["\ufeff" + buf.getvalue()]),
@@ -1262,12 +1299,13 @@ def export_nfe_batch(payload: ExportNfeBatchRequest, user: User = Depends(curren
             item["invoice_total"],
             item["errors_count"],
             _spreadsheet_safe(div_text),
+            *protocol_cells(item),
         ])
         for col_letter in ("I", "J", "K", "L"):
             if ws[f"{col_letter}{row_idx}"].value is not None:
                 ws[f"{col_letter}{row_idx}"].number_format = 'R$ #,##0.00'
 
-    widths = [32, 12, 14, 8, 13, 30, 20, 6, 16, 14, 14, 16, 16, 55]
+    widths = [32, 12, 14, 8, 13, 30, 20, 6, 16, 14, 14, 16, 16, 55, 20, 28, 24]
     for col_idx, width in enumerate(widths, start=1):
         col_letter = ws.cell(row=1, column=col_idx).column_letter
         ws.column_dimensions[col_letter].width = width
