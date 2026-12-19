@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.database import SessionLocal
-from app.models import AIMessage, CarrierPickup, Document, NfeEmailReply, NfeValidation, PickupEvent, User
+from app.models import AIMessage, CarrierPickup, Document, EmailInboxConfig, NfeEmailReply, NfeValidation, PickupEvent, User
 from app.plans import usage
 from tests.conftest import invite_user
 from tests.test_nfe_replies_and_pickups import carrier, enable, pickup, validate
@@ -140,3 +140,33 @@ def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "delivered"
     assert response.json()["notes"] == "Entregue"
+
+
+def test_document_cleanup_preserves_configured_workbook_and_validation_xml(client, owner, tenants):
+    admin, _ = tenants
+    enable(client, owner, "Empresa A")
+    validation_id = validate(client, admin)["validation_id"]
+    with SessionLocal() as db:
+        validation = db.get(NfeValidation, validation_id)
+        xml_id = validation.document_id
+        company_id = validation.company_id
+    route = "/api/v1/documents"
+    workbook = client.post(route, headers=admin,
+                           files={"file": ("controle.xlsx", b"arquivo de exemplo", "application/octet-stream")})
+    assert workbook.status_code == 201, workbook.text
+    workbook_id = workbook.json()["id"]
+    with SessionLocal() as db:
+        db.add(EmailInboxConfig(company_id=company_id, workbook_document_id=workbook_id, webhook_token="test-inbox"))
+        db.commit()
+
+    unused = client.post(route, headers=admin, files={"file": ("rascunho.xml", b"<test/>", "application/xml")})
+    assert unused.status_code == 201, unused.text
+    assert client.delete(f"{route}/{workbook_id}", headers=admin).status_code == 409
+    cleanup = client.delete(f"{route}/history", headers=admin)
+    assert cleanup.status_code == 204, cleanup.text
+    assert {row["id"] for row in client.get(route, headers=admin).json()} == {workbook_id, xml_id}
+    for doc_id in (workbook_id, xml_id):
+        assert client.get(f"{route}/{doc_id}/download", headers=admin).status_code == 200
+    with SessionLocal() as db:
+        assert db.get(NfeValidation, validation_id).document_id == xml_id
+        assert db.scalar(select(EmailInboxConfig).where(EmailInboxConfig.company_id == company_id)).workbook_document_id == workbook_id

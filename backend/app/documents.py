@@ -5,7 +5,7 @@ import re
 import zipfile
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
@@ -179,12 +179,22 @@ def download(doc_id: int, user: User = Depends(current_user), db: Session = Depe
 
 def delete_documents(db: Session, company_id: int, doc_id: int | None = None) -> None:
     scope = Document.company_id == company_id
-    if doc_id is not None:
+    workbook_in_use = (select(EmailInboxConfig.id)
+                       .where(EmailInboxConfig.company_id == company_id,
+                              EmailInboxConfig.workbook_document_id == Document.id)
+                       .exists())
+    if doc_id is None:
+        validation_xml = (select(NfeValidation.id)
+                          .where(NfeValidation.company_id == company_id, NfeValidation.document_id == Document.id)
+                          .exists())
+        scope = scope & ~workbook_in_use & ~(func.lower(Document.original_name).endswith(".xml") & validation_xml)
+    else:
         scope = scope & (Document.id == doc_id)
+        if db.scalar(select(Document.id).where(scope, workbook_in_use)):
+            raise HTTPException(409, "Remova a planilha de controle da configuração da caixa de entrada antes de excluí-la.")
     ids = select(Document.id).where(scope)
-    for column in (NfeValidation.document_id, EmailInboxConfig.workbook_document_id):
-        db.execute(update(column.class_).where(column.class_.company_id == company_id, column.in_(ids))
-                   .values({column: None}))
+    db.execute(update(NfeValidation).where(NfeValidation.company_id == company_id,
+                                           NfeValidation.document_id.in_(ids)).values(document_id=None))
     names = db.scalars(delete(Document).where(scope).returning(Document.stored_name)).all()
     folder = company_dir(company_id, "documents")
     with stage_uploads(folder / name for name in names):

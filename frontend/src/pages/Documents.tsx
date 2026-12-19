@@ -48,7 +48,7 @@ export default function Documents({ askAssistant, isAdmin }: { askAssistant: (do
     if (input.current) input.current.value = ''
   }
   async function remove(doc?: Doc) {
-    if (!confirm(doc ? `Excluir "${doc.original_name}"?` : 'Excluir todos os documentos e arquivos enviados pela empresa? Esta ação não pode ser desfeita.')) return
+    if (!confirm(doc ? `Excluir "${doc.original_name}"?` : 'Excluir os documentos enviados pela empresa? A planilha de controle configurada e os XMLs vinculados a validações serão mantidos. Esta ação não pode ser desfeita.')) return
     setDeleting(true); setError('')
     try {
       await api(`/api/v1/documents/${doc?.id ?? 'history'}`, { method: 'DELETE' })
