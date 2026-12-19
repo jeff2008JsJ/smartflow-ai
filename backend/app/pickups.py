@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.responses import FileResponse
 from openpyxl import Workbook
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,11 +18,11 @@ from app.company_modules import get_company_config
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.demo import DEMO_USER_EMAIL, is_demo_user
-from app.deps import audit, current_user
+from app.deps import audit, current_user, require_role
 from app.models import Carrier, CarrierPickup, CompanyAlertConfig, NfeValidation, PickupEvent, User, utcnow
 from app.nfe import _digits, _norm_text, _spreadsheet_safe, _to_float
 from app.nfe_replies import deliver, email_html, email_link, email_recipients, formatted_template, get_validation, module_config, render_template
-from app.storage import company_dir, save_upload
+from app.storage import company_dir, save_upload, stage_uploads
 
 router = APIRouter(prefix="/api/v1/pickups", tags=["Coletas e Transportadoras"])
 public_router = APIRouter(prefix="/api/v1/public/pickups", tags=["Rastreamento de coletas"])
@@ -184,6 +184,43 @@ def update_carrier(carrier_id: int, payload: CarrierIn, user: User = Depends(pic
         setattr(row, key, value)
     db.commit()
     return carrier_view(row)
+
+
+@router.delete("/carriers/{carrier_id}", status_code=204)
+def delete_carrier(carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    row = carrier_for(db, user.company_id, carrier_id)
+    db.execute(update(CarrierPickup).where(CarrierPickup.company_id == user.company_id,
+                                           CarrierPickup.carrier_id == row.id).values(carrier_id=None))
+    audit(db, user, "pickup.carrier_deleted", row.name)
+    db.delete(row)
+    db.commit()
+
+
+def delete_pickups(db: Session, company_id: int, pickup_id: int | None = None) -> None:
+    scope = CarrierPickup.company_id == company_id
+    if pickup_id is not None:
+        scope = scope & (CarrierPickup.id == pickup_id)
+    ids = select(CarrierPickup.id).where(scope)
+    events = PickupEvent.company_id == company_id, PickupEvent.pickup_id.in_(ids)
+    names = db.scalars(delete(PickupEvent).where(*events).returning(PickupEvent.stored_name)).all()
+    db.execute(delete(CarrierPickup).where(scope))
+    folder = company_dir(company_id, "pickup_proofs")
+    with stage_uploads(folder / name for name in names if name):
+        db.commit()
+
+
+@router.delete("/history", status_code=204)
+def clear_history(admin: User = Depends(require_role("admin")), user: User = Depends(pickup_user),
+                  db: Session = Depends(get_db)):
+    audit(db, admin, "pickup.history_cleared")
+    delete_pickups(db, user.company_id)
+
+
+@router.delete("/{pickup_id}", status_code=204)
+def delete_pickup(pickup_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    row = pickup_for(db, user.company_id, pickup_id)
+    audit(db, user, "pickup.deleted", row.reference)
+    delete_pickups(db, user.company_id, row.id)
 
 
 def pickup_rows(db: Session, company_id: int):

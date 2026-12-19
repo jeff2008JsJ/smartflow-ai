@@ -5,16 +5,16 @@ from urllib.parse import quote, urlencode
 
 from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.alerts import parse_email_list
 from app.company_modules import get_company_config
 from app.config import settings
 from app.database import get_db
-from app.deps import audit, current_user
+from app.deps import audit, current_user, require_role
 from app.mailer import send_email
-from app.models import Document, NfeEmailReply, NfeValidation, User
+from app.models import CarrierPickup, Document, NfeEmailReply, NfeValidation, User
 
 router = APIRouter(prefix="/api/v1/nfe/validations", tags=["Validação de NF-e"])
 
@@ -248,6 +248,36 @@ def recent_validations(user: User = Depends(current_user), db: Session = Depends
                       .order_by(NfeValidation.id.desc()).limit(30))
     return [{"id": row.id, "filename": row.filename, "created_at": row.created_at, "status": row.status,
              "decision": row.result["decision"]} for row in rows]
+
+
+def delete_validations(db: Session, company_id: int, validation_id: int | None = None) -> None:
+    scope = NfeValidation.company_id == company_id
+    if validation_id is not None:
+        scope = scope & (NfeValidation.id == validation_id)
+    ids = select(NfeValidation.id).where(scope)
+    db.execute(delete(NfeEmailReply).where(NfeEmailReply.company_id == company_id,
+                                          NfeEmailReply.validation_id.in_(ids)))
+    db.execute(update(CarrierPickup).where(CarrierPickup.company_id == company_id,
+                                          CarrierPickup.validation_id.in_(ids)).values(validation_id=None))
+    result = db.execute(delete(NfeValidation).where(scope))
+    if validation_id is not None and not result.rowcount:
+        raise HTTPException(404, "Validação não encontrada.")
+
+
+@router.delete("/history", status_code=204)
+def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    module_config(db, user)
+    delete_validations(db, user.company_id)
+    audit(db, user, "nfe.history_cleared")
+    db.commit()
+
+
+@router.delete("/{validation_id}", status_code=204)
+def delete_validation(validation_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    module_config(db, user)
+    delete_validations(db, user.company_id, validation_id)
+    audit(db, user, "nfe.validation_deleted", str(validation_id))
+    db.commit()
 
 
 @router.get("/{validation_id}")

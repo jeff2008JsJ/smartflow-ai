@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.deps import ROLE_LEVEL, audit, current_user
+from app.deps import ROLE_LEVEL, audit, current_user, require_role
 from app.models import Process, User
 from app.schemas import ProcessIn, ProcessView
 
@@ -51,6 +51,13 @@ def update_process(process_id: int, payload: ProcessIn, user: User = Depends(cur
     db.commit()
     db.refresh(row)
     return row
+
+
+@router.delete("/history", status_code=204)
+def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    db.execute(delete(Process).where(Process.company_id == user.company_id))
+    audit(db, user, "process.history_cleared")
+    db.commit()
 
 
 @router.delete("/{process_id}", status_code=204)

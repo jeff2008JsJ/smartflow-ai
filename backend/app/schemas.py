@@ -108,6 +108,7 @@ class ProcessView(ORM):
     status: str
     priority: str
     owner_id: int | None
+    created_by: int | None
     due_date: date | None
     created_at: datetime
     updated_at: datetime

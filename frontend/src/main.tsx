@@ -180,12 +180,12 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
       case 'Processos': return <Processes user={user} />
       case 'Automações': return <Automations user={user} />
       case 'Integrações': return <Integrations user={user} />
-      case 'Documentos': return <Documents askAssistant={id => { setDocForAssistant(id); open('Assistente de IA') }} />
+      case 'Documentos': return <Documents isAdmin={user.role === 'admin'} askAssistant={id => { setDocForAssistant(id); open('Assistente de IA') }} />
       case 'Validador NF-e': return enabledModules.nfe_validator
-        ? <NfeValidator onPickupCreated={enabledModules.carrier_pickups ? id => { open('Coletas e Transportadoras'); setPickupFromNfe(id) } : undefined} />
+        ? <NfeValidator isAdmin={user.role === 'admin'} onPickupCreated={enabledModules.carrier_pickups ? id => { open('Coletas e Transportadoras'); setPickupFromNfe(id) } : undefined} />
         : <Overview user={user} open={open} enabledModules={enabledModules} />
       case 'Coletas e Transportadoras': return enabledModules.carrier_pickups
-        ? <CarrierPickups initialPickupId={pickupFromNfe} /> : <Overview user={user} open={open} enabledModules={enabledModules} />
+        ? <CarrierPickups isAdmin={user.role === 'admin'} initialPickupId={pickupFromNfe} /> : <Overview user={user} open={open} enabledModules={enabledModules} />
       case 'Assistente de IA': return <Assistant user={user} documentId={docForAssistant} setDocumentId={setDocForAssistant} />
       case 'Relatórios': return <Reports />
       case 'Configurações': return <Settings user={user} branding={branding} onBranding={setBranding} initialTab={billingReturn ? 'Plano' : undefined} onModulesChanged={reloadModules} />

@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
-from app.deps import current_user
+from app.deps import audit, current_user, require_role
 from app.models import AIMessage, Document, Process, User
 from app.plans import enforce_limit
 from app.schemas import ChatMessageView, ChatRequest
@@ -329,8 +329,19 @@ def history(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 
 @router.delete("/history", status_code=204)
-def clear_history(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    db.execute(delete(AIMessage).where(AIMessage.company_id == user.company_id, AIMessage.user_id == user.id))
+def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
+    db.execute(delete(AIMessage).where(AIMessage.company_id == user.company_id))
+    audit(db, user, "assistant.history_cleared")
+    db.commit()
+
+
+@router.delete("/history/{message_id}", status_code=204)
+def delete_message(message_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    row = db.scalar(select(AIMessage).where(AIMessage.id == message_id, AIMessage.company_id == user.company_id,
+                                           AIMessage.user_id == user.id))
+    if not row:
+        raise HTTPException(404, "Mensagem não encontrada.")
+    db.delete(row)
     db.commit()
 
 

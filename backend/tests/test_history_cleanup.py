@@ -1,0 +1,106 @@
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import AIMessage, CarrierPickup, Document, NfeEmailReply, NfeValidation, PickupEvent, User
+from tests.conftest import invite_user
+from tests.test_nfe_replies_and_pickups import carrier, enable, pickup, validate
+
+
+@pytest.mark.parametrize("module", ["assistant", "documents", "processes", "nfe/validations", "pickups"])
+def test_delete_item_and_clear_company_history(client, owner, tenants, module):
+    a, b = tenants
+    member = invite_user(client, a, "member@example.com", "member")
+    if module in ("nfe/validations", "pickups"):
+        enable(client, owner, "Empresa A")
+        enable(client, owner, "Empresa B")
+    route = f"/api/v1/{module}"
+    history = f"{route}/history"
+    listing = history if module == "assistant" else route
+    item_base = listing
+
+    def create(headers, email):
+        if module == "documents":
+            res = client.post(route, headers=headers, files={"file": ("exemplo.txt", b"documento", "text/plain")})
+            assert res.status_code == 201, res.text
+            doc_id = res.json()["id"]
+            with SessionLocal() as db:
+                row = db.get(Document, doc_id)
+                path = Path(settings.upload_dir) / "documents" / str(row.company_id) / row.stored_name
+            return doc_id, path
+        if module == "processes":
+            res = client.post(route, headers=headers, json={"title": "Processo exemplo"})
+            assert res.status_code == 201, res.text
+            return res.json()["id"], None
+        if module == "assistant":
+            with SessionLocal() as db:
+                user = db.scalar(select(User).where(User.email == email))
+                row = AIMessage(company_id=user.company_id, user_id=user.id, role="user", content="Exemplo")
+                db.add(row)
+                db.commit()
+                return row.id, None
+        if module == "nfe/validations":
+            validation_id = validate(client, headers)["validation_id"]
+            with SessionLocal() as db:
+                row = db.get(NfeValidation, validation_id)
+                db.add(NfeEmailReply(company_id=row.company_id, validation_id=row.id, action="approval",
+                                     recipients=[], subject="Teste", body="Teste", delivery="smtp"))
+                db.commit()
+            return validation_id, None
+        carrier_id = carrier(client, headers)
+        pickup_id = pickup(client, headers, carrier_id)["id"]
+        res = client.post(f"{route}/{pickup_id}/proofs", headers=headers,
+                          files={"file": ("comprovante.png", b"comprovante", "image/png")})
+        assert res.status_code == 201, res.text
+        with SessionLocal() as db:
+            row = db.get(PickupEvent, res.json()["id"])
+            path = Path(settings.upload_dir) / "pickup_proofs" / str(row.company_id) / row.stored_name
+        return pickup_id, path
+
+    first, first_file = create(member, "member@example.com")
+    second, second_file = create(member, "member@example.com")
+    other, other_file = create(b, "b@empresa-b.com")
+    for path in (first_file, second_file, other_file):
+        if path:
+            assert path.is_file()
+    assert client.delete(f"{item_base}/{other}", headers=member).status_code == 404
+    assert client.delete(history, headers=member).status_code == 403
+    if module == "assistant":
+        assert client.delete(f"{item_base}/{first}", headers=a).status_code == 404
+    response = client.delete(f"{item_base}/{first}", headers=member)
+    assert response.status_code == 204, response.text
+    assert first not in {row["id"] for row in client.get(listing, headers=member).json()}
+    assert second in {row["id"] for row in client.get(listing, headers=member).json()}
+    response = client.delete(history, headers=a)
+    assert response.status_code == 204, response.text
+    assert client.get(listing, headers=member).json() == []
+    assert [row["id"] for row in client.get(listing, headers=b).json()] == [other]
+    for path in (first_file, second_file):
+        if path:
+            assert not path.exists()
+    if other_file:
+        assert other_file.is_file()
+    with SessionLocal() as db:
+        if module == "nfe/validations":
+            assert list(db.scalars(select(NfeEmailReply.validation_id))) == [other]
+        if module == "pickups":
+            assert set(db.scalars(select(PickupEvent.pickup_id))) == {other}
+            assert db.get(CarrierPickup, other) is not None
+            assert len(client.get(f"{route}/carriers", headers=a).json()) == 2
+
+
+def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner, tenants):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    own, other = carrier(client, a), carrier(client, b)
+    pickup_id = pickup(client, a, own)["id"]
+    route = "/api/v1/pickups"
+    assert client.delete(f"{route}/carriers/{other}", headers=a).status_code == 404
+    assert client.delete(f"{route}/carriers/{own}", headers=a).status_code == 204
+    assert client.get(f"{route}/carriers", headers=a).json() == []
+    assert [row["id"] for row in client.get(f"{route}/carriers", headers=b).json()] == [other]
+    assert [(row["id"], row["carrier_id"]) for row in client.get(route, headers=a).json()] == [(pickup_id, None)]
