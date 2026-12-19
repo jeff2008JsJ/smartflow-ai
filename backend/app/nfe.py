@@ -5,12 +5,14 @@ import logging
 import re
 import unicodedata
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.assistant import ProviderError, call_model
@@ -30,6 +32,7 @@ DEFAULT_NCM = "84189900"
 ALLOWED_CSTS = {"0102", "102", "0400", "400", "0900", "900"}
 DEFAULT_IPI_RATE = 0.15
 TOLERANCE = 0.05
+_BATCH_EXTRACTION_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="nfe-extraction")
 
 CARRIER_ALIASES = {
     "pac. log.": ["pacifico", "pac log", "pac. log", "pacifico log"],
@@ -371,20 +374,33 @@ def _detect_months_from_text(text: str) -> list[str]:
 
 
 def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) -> dict[str, Any]:
+    key = (_digits(emitter_cnpj), tuple(months))
+    return _load_workbook_references(data, {key})[key]
+
+
+def _load_workbook_references(
+    data: bytes, keys: set[tuple[str, tuple[str, ...]]],
+) -> dict[tuple[str, tuple[str, ...]], dict[str, Any]]:
     from openpyxl import load_workbook
 
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    cnpj_digits = _digits(emitter_cnpj)
-    ref: dict[str, Any] = {
-        "sheets": wb.sheetnames,
-        "taxes_by_uf": {},
-        "sta": None,
-        "expected_items": {},
-        "months_used": list(months),
-        "available_months": [],
-    }
+    try:
+        return _read_workbook_references(wb, keys)
+    finally:
+        wb.close()
 
-    if "Impostos" in wb.sheetnames:
+
+def _read_workbook_references(
+    wb, keys: set[tuple[str, tuple[str, ...]]],
+) -> dict[tuple[str, tuple[str, ...]], dict[str, Any]]:
+    sheets = wb.sheetnames
+    taxes_by_uf: dict[str, dict[str, Any]] = {}
+    periods_by_cnpj: dict[str, set[frozenset[str]]] = defaultdict(set)
+    for cnpj, months in keys:
+        if cnpj:
+            periods_by_cnpj[cnpj].add(frozenset(months))
+
+    if "Impostos" in sheets:
         ws = wb["Impostos"]
         for i, row in enumerate(ws.iter_rows(values_only=True)):
             if i == 0 or not row or not any(row):
@@ -392,7 +408,7 @@ def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) 
             uf = str(row[6] if len(row) > 6 and row[6] else "").strip().upper()
             if not uf:
                 continue
-            ref["taxes_by_uf"][uf] = {
+            taxes_by_uf[uf] = {
                 "ipi_rate": _to_float(row[1]) or DEFAULT_IPI_RATE,
                 "icms_rate": _to_float(row[2]) or (0.18 if uf == "SP" else 0.12),
                 "ncm": _digits(row[3]) or DEFAULT_NCM,
@@ -400,14 +416,15 @@ def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) 
                 "cfop": _digits(row[5]) or ("5949" if uf == "SP" else "6949"),
             }
 
-    if "STAs" in wb.sheetnames and cnpj_digits:
+    stas: dict[str, dict[str, str]] = {}
+    if "STAs" in sheets and periods_by_cnpj:
         ws = wb["STAs"]
         for i, row in enumerate(ws.iter_rows(values_only=True)):
             if i == 0 or not row or not any(row):
                 continue
             row_cnpj = _digits(row[1] if len(row) > 1 else "")
-            if row_cnpj == cnpj_digits:
-                ref["sta"] = {
+            if row_cnpj in periods_by_cnpj and row_cnpj not in stas:
+                stas[row_cnpj] = {
                     "fantasia": str(row[0] or "").strip(),
                     "cnpj": row_cnpj,
                     "cidade": str(row[2] or "").strip() if len(row) > 2 else "",
@@ -417,17 +434,19 @@ def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) 
                     "regiao": str(row[6] or "").strip() if len(row) > 6 else "",
                     "transportadora": str(row[7] or "").strip() if len(row) > 7 else "",
                 }
-                break
+                if len(stas) == len(periods_by_cnpj):
+                    break
 
-    if "Chamados" in wb.sheetnames and cnpj_digits:
+    items_by_period: dict[tuple[str, frozenset[str]], dict[str, dict[str, Any]]] = defaultdict(dict)
+    available_months: dict[str, set[str]] = defaultdict(set)
+    if "Chamados" in sheets and periods_by_cnpj:
         ws = wb["Chamados"]
-        agg_all: dict[str, dict[str, Any]] = defaultdict(lambda: {"qty": 0.0, "total": 0.0, "unit_value": 0.0, "description": ""})
-        agg_filtered: dict[str, dict[str, Any]] = defaultdict(lambda: {"qty": 0.0, "total": 0.0, "unit_value": 0.0, "description": ""})
-        avail_months: set[str] = set()
         for i, row in enumerate(ws.iter_rows(values_only=True)):
             if i == 0 or not row or len(row) < 19:
                 continue
-            if _digits(row[18]) != cnpj_digits:
+            cnpj = _digits(row[18])
+            requested_periods = periods_by_cnpj.get(cnpj)
+            if not requested_periods:
                 continue
             status = str(row[17] or "").strip().lower()
             if not status.startswith("aguardando"):
@@ -438,7 +457,7 @@ def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) 
             else:
                 ym = str(dt_val or "")[:7]
             if re.match(r"^\d{4}-\d{2}$", ym):
-                avail_months.add(ym)
+                available_months[cnpj].add(ym)
             cod = str(row[10] or "").strip().upper()
             if not cod:
                 continue
@@ -446,18 +465,29 @@ def _load_workbook_reference(data: bytes, emitter_cnpj: str, months: list[str]) 
             unit_v = _to_float(row[12]) or 0.0
             tot_v = _to_float(row[13]) or (qty * unit_v)
             desc = str(row[11] or "").strip()
-            for bucket, cond in ((agg_all, True), (agg_filtered, (not months or ym in months))):
-                if cond:
-                    bucket[cod]["qty"] += qty
-                    bucket[cod]["total"] += tot_v
-                    bucket[cod]["unit_value"] = unit_v or bucket[cod]["unit_value"]
-                    if desc:
-                        bucket[cod]["description"] = desc
-        ref["available_months"] = sorted(avail_months)
-        ref["expected_items"] = dict(agg_filtered if months else agg_all)
+            for period in requested_periods:
+                if period and ym not in period:
+                    continue
+                item = items_by_period[cnpj, period].setdefault(
+                    cod, {"qty": 0.0, "total": 0.0, "unit_value": 0.0, "description": ""},
+                )
+                item["qty"] += qty
+                item["total"] += tot_v
+                item["unit_value"] = unit_v or item["unit_value"]
+                if desc:
+                    item["description"] = desc
 
-    wb.close()
-    return ref
+    return {
+        (cnpj, months): {
+            "sheets": sheets,
+            "taxes_by_uf": taxes_by_uf,
+            "sta": stas.get(cnpj),
+            "expected_items": items_by_period.get((cnpj, frozenset(months)), {}),
+            "months_used": list(months),
+            "available_months": sorted(available_months.get(cnpj, ())),
+        }
+        for cnpj, months in keys
+    }
 
 
 def _carrier_matches(found: str, expected: str) -> bool:
@@ -905,6 +935,13 @@ def _spreadsheet_safe(value: Any) -> Any:
     return value
 
 
+def _extract_batch_document(text: str) -> dict[str, Any] | HTTPException:
+    try:
+        return extract_nfe_structured(text)
+    except HTTPException as exc:
+        return exc
+
+
 def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Session, *, record: bool = False) -> dict[str, Any]:
     cfg = get_company_config(db, user.company_id)
     if not cfg["enabled_modules"].get("nfe_validator"):
@@ -926,12 +963,28 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
         wb_bytes = wb_path.read_bytes()
 
     allowed_csts = {_digits(c) for c in payload.allowed_csts if _digits(c)} if payload.allowed_csts is not None else None
-    seen_ids: set[int] = set()
-    doc_ids: list[int] = []
-    for doc_id in payload.nfe_document_ids:
-        if doc_id not in seen_ids:
-            seen_ids.add(doc_id)
-            doc_ids.append(doc_id)
+    doc_ids = list(dict.fromkeys(payload.nfe_document_ids))
+    documents = {
+        doc.id: doc
+        for doc in db.scalars(select(Document).where(
+            Document.company_id == user.company_id, Document.id.in_(doc_ids),
+        ))
+    }
+    extract_documents = _BATCH_EXTRACTION_POOL.map if settings.assistant_configured and len(documents) > 1 else map
+    texts = (doc.extracted_text for doc in documents.values())
+    extracted = dict(zip(documents, extract_documents(_extract_batch_document, texts)))
+
+    workbook_keys: dict[int, tuple[str, tuple[str, ...]]] = {}
+    if wb_bytes is not None:
+        requested_months = tuple(m.strip() for m in (payload.months or []) if m.strip())
+        for doc_id, nfe_data in extracted.items():
+            if isinstance(nfe_data, HTTPException):
+                continue
+            months = requested_months or tuple(_detect_months_from_text(
+                str(nfe_data.get("complementary_info") or "") + "\n" + documents[doc_id].extracted_text,
+            ))
+            workbook_keys[doc_id] = (_digits(nfe_data.get("emitter_cnpj")), months)
+    workbook_refs = _load_workbook_references(wb_bytes, set(workbook_keys.values())) if wb_bytes is not None and workbook_keys else {}
 
     items: list[dict[str, Any]] = []
     approved = 0
@@ -940,8 +993,8 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
     total_invoice_value = 0.0
 
     for doc_id in doc_ids:
-        nfe_doc = db.get(Document, doc_id)
-        if not nfe_doc or nfe_doc.company_id != user.company_id:
+        nfe_doc = documents.get(doc_id)
+        if nfe_doc is None:
             failed += 1
             items.append({
                 "document_id": doc_id,
@@ -967,17 +1020,13 @@ def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Sess
             continue
 
         try:
-            nfe_data = extract_nfe_structured(nfe_doc.extracted_text)
-            workbook_ref = None
-            if wb_bytes is not None:
-                months = [m.strip() for m in (payload.months or []) if m.strip()]
-                if not months:
-                    months = _detect_months_from_text(str(nfe_data.get("complementary_info") or "") + "\n" + nfe_doc.extracted_text)
-                workbook_ref = _load_workbook_reference(wb_bytes, str(nfe_data.get("emitter_cnpj") or ""), months)
+            nfe_data = extracted[doc_id]
+            if isinstance(nfe_data, HTTPException):
+                raise nfe_data
 
             res = validate_nfe_data(
                 nfe_data,
-                workbook_ref=workbook_ref,
+                workbook_ref=workbook_refs[workbook_keys[doc_id]] if doc_id in workbook_keys else None,
                 expected_recipient_cnpj=payload.expected_recipient_cnpj,
                 expected_ncm=payload.expected_ncm,
                 allowed_csts=allowed_csts,
