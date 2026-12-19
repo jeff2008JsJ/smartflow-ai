@@ -117,6 +117,25 @@ def test_legacy_assistant_cleanup_is_personal_even_for_admin(client, tenants):
         assert usage(db, company_id)["ai_messages_month"] == 2
 
 
+def test_company_assistant_cleanup_erases_departed_users_messages(client, tenants):
+    admin, _ = tenants
+    with SessionLocal() as db:
+        company_id = db.scalar(select(User.company_id).where(User.email == "a@empresa-a.com"))
+        question = AIMessage(company_id=company_id, role="user", content="Pergunta antiga", provider="example")
+        reply = AIMessage(company_id=company_id, role="assistant", content="Resposta antiga", provider="example")
+        db.add_all([question, reply])
+        db.commit()
+        question_id, reply_id = question.id, reply.id
+
+    for _ in range(2):
+        assert client.delete("/api/v1/assistant/company-history", headers=admin).status_code == 204
+        with SessionLocal() as db:
+            question = db.get(AIMessage, question_id)
+            assert (question.user_id, question.content, question.provider) == (None, "", "")
+            assert db.get(AIMessage, reply_id) is None
+            assert usage(db, company_id)["ai_messages_month"] == 1
+
+
 def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner, tenants):
     a, b = tenants
     enable(client, owner, "Empresa A")

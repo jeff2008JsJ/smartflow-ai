@@ -4,7 +4,7 @@ import time
 from urllib.parse import quote_plus
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
@@ -330,7 +330,8 @@ def history(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 def delete_messages(db: Session, *scope) -> None:
     db.execute(delete(AIMessage).where(*scope, AIMessage.role != "user"))
-    db.execute(update(AIMessage).where(*scope, AIMessage.role == "user")
+    db.execute(update(AIMessage).where(*scope, AIMessage.role == "user",
+                                       or_(AIMessage.user_id.is_not(None), AIMessage.content != "", AIMessage.provider != ""))
                .values(user_id=None, content="", provider=""))
 
 
@@ -342,7 +343,7 @@ def clear_personal_history(user: User = Depends(current_user), db: Session = Dep
 
 @router.delete("/company-history", status_code=204)
 def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    delete_messages(db, AIMessage.company_id == user.company_id, AIMessage.user_id.is_not(None))
+    delete_messages(db, AIMessage.company_id == user.company_id)
     audit(db, user, "assistant.history_cleared")
     db.commit()
 
