@@ -125,6 +125,20 @@ def test_off_pattern_danfe_without_fiscal_sections_uses_ai(monkeypatch):
     assert result["items"] == [{"code": "A"}]
 
 
+def test_danfe_fallback_uses_ocr_text_even_when_native_pdf_text_exists(monkeypatch):
+    doc = Document(stored_name="exemplo.pdf", extracted_text="DANFE OCR: emissão em 14/02/2028", analysis={"ocr": True})
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+
+    def model(system, messages):
+        assert messages[0]["content"] == doc.extracted_text
+        return '{"issue_date":"2028-02-14"}'
+
+    monkeypatch.setattr(nfe, "call_model", model)
+    parsed = nfe.extract_nfe_document(doc, _pdf("DANFE Nº 987"))
+    assert parsed["nf_number"] == "987"
+    assert parsed["issue_date"] == "2028-02-14"
+
+
 @pytest.mark.parametrize(("label", "field", "value"), [
     ("PESO BRUTO (Kg)", "gross_weight", "4.5"),
     ("FRETE POR CONTA", "freight_mode", '"1 - Destinatário"'),

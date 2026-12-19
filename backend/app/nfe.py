@@ -478,7 +478,8 @@ def extract_nfe_document(doc: Document, data: bytes | None = None) -> dict[str, 
             parsed = _fallback_parse_nfe(text)
             # The generic regex cannot distinguish the parties from CNPJ order alone.
             parsed.update(emitter_cnpj="", recipient_cnpj="", items=[])
-        return _fill_danfe_missing(parsed, layout if layout.strip() else text)
+        ocr_text = doc.extracted_text.strip() if (doc.analysis or {}).get("ocr") else ""
+        return _fill_danfe_missing(parsed, ocr_text or layout.strip() or text)
     return extract_nfe_structured(doc.extracted_text)
 
 
