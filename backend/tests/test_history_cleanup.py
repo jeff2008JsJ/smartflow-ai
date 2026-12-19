@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import SessionLocal
 from app.models import AIMessage, CarrierPickup, Document, NfeEmailReply, NfeValidation, PickupEvent, User
+from app.plans import usage
 from tests.conftest import invite_user
 from tests.test_nfe_replies_and_pickups import carrier, enable, pickup, validate
 
@@ -84,6 +85,10 @@ def test_delete_item_and_clear_company_history(client, owner, tenants, module):
     if other_file:
         assert other_file.is_file()
     with SessionLocal() as db:
+        if module == "assistant":
+            consumed = [db.get(AIMessage, mid) for mid in (first, second)]
+            assert all(row.user_id is None and row.content == "" and row.provider == "" for row in consumed)
+            assert usage(db, consumed[0].company_id)["ai_messages_month"] == 2
         if module == "nfe/validations":
             assert list(db.scalars(select(NfeEmailReply.validation_id))) == [other]
         if module == "pickups":

@@ -4,7 +4,7 @@ import time
 from urllib.parse import quote_plus
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
@@ -328,9 +328,15 @@ def history(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return list(reversed(rows))
 
 
+def delete_messages(db: Session, *scope) -> None:
+    db.execute(delete(AIMessage).where(*scope, AIMessage.role != "user"))
+    db.execute(update(AIMessage).where(*scope, AIMessage.role == "user")
+               .values(user_id=None, content="", provider=""))
+
+
 @router.delete("/history", status_code=204)
 def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
-    db.execute(delete(AIMessage).where(AIMessage.company_id == user.company_id))
+    delete_messages(db, AIMessage.company_id == user.company_id, AIMessage.user_id.is_not(None))
     audit(db, user, "assistant.history_cleared")
     db.commit()
 
@@ -341,7 +347,7 @@ def delete_message(message_id: int, user: User = Depends(current_user), db: Sess
                                            AIMessage.user_id == user.id))
     if not row:
         raise HTTPException(404, "Mensagem não encontrada.")
-    db.delete(row)
+    delete_messages(db, AIMessage.id == row.id)
     db.commit()
 
 
