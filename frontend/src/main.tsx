@@ -190,7 +190,7 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
       case 'Relatórios': return <Reports />
       case 'Configurações': return <Settings user={user} branding={branding} onBranding={setBranding} initialTab={billingReturn ? 'Plano' : undefined} onModulesChanged={reloadModules} />
       case 'Administração SaaS': return <Platform onModulesChanged={reloadModules} />
-      default: return <Help back={() => open('Visão geral')} open={open} onOpenLegal={onOpenLegal} onOpenCookies={onOpenCookies} />
+      default: return <Help back={() => open('Visão geral')} open={open} onOpenLegal={onOpenLegal} onOpenCookies={onOpenCookies} isAdmin={user.role === 'admin'} />
     }
   }
   const navButton = (label: Page, Icon: typeof LayoutDashboard) => <button type="button" key={label} className={`nav-button ${page === label ? 'active' : ''}`} onClick={() => open(label)} title={label}><Icon size={18} /><span>{label}</span></button>

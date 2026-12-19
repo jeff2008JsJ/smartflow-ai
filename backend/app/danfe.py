@@ -12,6 +12,7 @@ _ITEM = re.compile(
     r"(?:(?P<ncm>\d{8})\s+)?(?:(?P<cst>\d{2,4})\s+)?"
     r"(?P<cfop>\d{4})\s+\S+\s+(?P<values>" + _NUMBER + r"(?:\s+" + _NUMBER + r"){2,8})\s*$"
 )
+_COMPACT_ITEM = re.compile(_ITEM.pattern.replace(" {2,}", r"\s+").replace(r"\s+\S+\s+", r"\s+[^\W\d_]\S*\s+"))
 _RECIPIENT = r"destinatario\s*/\s*remetente\s*"
 _TAX = r"calculo\s+dos?\s+impostos?\s*"
 _CARRIER = r"transportador(?:a)?\s*/\s*volumes\s+transportados\s*"
@@ -61,8 +62,8 @@ def _date(value: str, fmt: str) -> str:
     return parsed.isoformat() if "%H" in fmt else parsed.date().isoformat()
 
 
-def _item(line: str) -> dict[str, Any] | None:
-    match = _ITEM.fullmatch(line)
+def _item(line: str, pattern: re.Pattern[str] = _ITEM) -> dict[str, Any] | None:
+    match = pattern.fullmatch(line)
     if not match:
         return None
     item = {field: match[field] or "" for field in ("code", "description", "ncm", "cst", "cfop")}
@@ -82,11 +83,16 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
     tax = _section(lines, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL)
     carrier = _section(lines, _CARRIER, _PRODUCTS, _ADDITIONAL)
     products = [line for page in pages for line in _section(page, _PRODUCTS, _ADDITIONAL)]
-    items = [item for line in products if (item := _item(line))]
-    if not recipient or not tax or not items:
-        return None
-
-    header = lines[:next(i for i, line in enumerate(lines) if re.fullmatch(_RECIPIENT, _fold(line).strip()))]
+    items = []
+    pending_items = []
+    for line in products:
+        if item := _item(line):
+            items.append(item)
+        elif item := _item(line, _COMPACT_ITEM):
+            pending_items.append(item)
+    header = lines[:next((i for i, line in enumerate(lines)
+                         if any(re.fullmatch(label, _fold(line).strip())
+                                for label in (_RECIPIENT, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL))), len(lines))]
     header_text = "\n".join(header)
     key_match = _ACCESS_KEY.search(header_text)
     key = re.sub(r"\D", "", key_match[0]) if key_match else ""
@@ -100,7 +106,7 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
         _field(header, r"protocolo de autorizacao(?: de uso)?"),
     )
     sefaz_protocol = None
-    if protocol and (not is_preview or homologation):
+    if recipient and protocol and (not is_preview or homologation):
         received_at = ""
         if protocol[2] and protocol[3]:
             time = protocol[3] if protocol[3].count(":") == 2 else protocol[3] + ":00"
@@ -139,4 +145,5 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
         "invoice_total": _number(_field(tax, r"valor total da (?:nota|nf-e)")),
         "complementary_info": "\n".join(_section(lines, _ADDITIONAL)),
         "items": items,
+        "pending_danfe_items": pending_items,
     }

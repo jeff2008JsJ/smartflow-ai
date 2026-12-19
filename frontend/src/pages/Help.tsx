@@ -1,19 +1,75 @@
-import React, { useState } from 'react'
+import React, { FormEvent, useState } from 'react'
 import { ArrowRight, BookOpen, CheckCircle2, FileText, Lightbulb, Search, ShieldCheck } from 'lucide-react'
+import { api, ApiError } from '../api'
 import { ALL_GUIDES_ORDER, MODULE_GUIDES, QUICK_START } from '../guide'
 import type { LegalDocKind } from '../components/LegalDocs'
-import { Badge, PageHead } from '../ui'
+import { Alert, Badge, Field, PageHead } from '../ui'
+
+type Diagnostic = {
+  mode: 'ai' | 'basic'
+  answer: string
+  checks: { id: string; label: string; status: 'ok' | 'warning' | 'info'; detail: string; next_step: string }[]
+}
+
+function DiagnosticsPanel() {
+  const [problem, setProblem] = useState('')
+  const [result, setResult] = useState<Diagnostic>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  async function diagnose(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    setLoading(true)
+    setResult(undefined)
+    try {
+      setResult(await api<Diagnostic>('/api/v1/diagnostics', { method: 'POST', json: { problem: problem.trim() } }))
+    } catch (error) {
+      setError(error instanceof ApiError && error.status === 402 ? error.message
+        : 'Não foi possível consultar o diagnóstico agora. Tente novamente em instantes.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return <section className="settings-card" style={{ maxWidth: 'none', marginBottom: 18 }} aria-labelledby="diagnostics-title">
+    <h3 id="diagnostics-title">Assistente de diagnóstico</h3>
+    <p className="page-description">Confira a configuração e a saúde da sua empresa e receba sugestões de correção. Nenhuma configuração é alterada.</p>
+    <form onSubmit={diagnose}>
+      <Field label="Descreva o problema (opcional)">
+        <textarea className="settings-input" rows={3} maxLength={1000} value={problem}
+          placeholder="Ex.: O Outlook não importou os anexos de NF-e." onChange={event => setProblem(event.target.value)} />
+      </Field>
+      <p className="muted">Não informe senhas nem chaves. Ao usar a IA, enviamos apenas os tópicos identificados e o resumo das verificações.</p>
+      <button type="submit" className="secondary-action" disabled={loading}>{loading ? 'Verificando…' : 'Executar diagnóstico'}</button>
+    </form>
+    {error && <Alert>{error}</Alert>}
+    {result && <div aria-live="polite">
+      <h4>{result.mode === 'ai' ? 'Orientação da IA' : 'Diagnóstico básico'}</h4>
+      {result.answer && <p style={{ whiteSpace: 'pre-wrap' }}>{result.answer}</p>}
+      <ul>
+        {result.checks.map(item => <li key={item.id}>
+          <strong>{item.label}</strong>{' '}
+          <Badge tone={item.status === 'ok' ? 'success' : item.status}>{item.status === 'ok' ? 'Verificado' : item.status === 'warning' ? 'Atenção' : 'Informação'}</Badge>
+          <p>{item.detail}<br />{item.next_step}</p>
+        </li>)}
+      </ul>
+    </div>}
+  </section>
+}
 
 export default function Help({
   back,
   open,
   onOpenLegal,
   onOpenCookies,
+  isAdmin,
 }: {
   back: () => void
   open?: (page: string) => void
   onOpenLegal?: (kind: LegalDocKind) => void
   onOpenCookies?: () => void
+  isAdmin?: boolean
 }) {
   const [q, setQ] = useState('')
   const term = q.trim().toLowerCase()
@@ -29,6 +85,8 @@ export default function Help({
     <PageHead title="Central de ajuda — Como funciona" subtitle="Guia passo a passo de cada tela do SmartFlow AI para usar a plataforma sem se perder.">
       <button type="button" className="secondary-action" onClick={back}>Voltar à visão geral</button>
     </PageHead>
+
+    {isAdmin && <DiagnosticsPanel />}
 
     <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 18 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>

@@ -17,7 +17,7 @@ type ValidationResult = {
   decision: 'LIBERAR' | 'CORRIGIR_STA'
   errors_count: number
   warnings_count: number
-  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation'; source?: 'danfe' } | null }
+  summary: Record<string, any> & { ai_extracted_fields?: string[]; sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation'; source?: 'danfe' } | null }
   checks: Check[]
   items_comparison: ItemRow[]
   sta_message: string
@@ -368,12 +368,16 @@ export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCre
   }
 
   async function exportBatch(format: 'xlsx' | 'csv') {
-    if (!selectedBatchIds.length) return
+    if (!batchResult?.items.length) return
     setExporting(format); setError('')
     try {
       await downloadPost(
         '/api/v1/nfe/export-batch',
-        { ...batchPayload(), format },
+        { rows: batchResult.items.map(item => ({
+          document_id: item.document_id,
+          validation_id: item.result?.validation_id ?? null,
+          error_detail: item.error_detail,
+        })), format },
         format === 'xlsx' ? 'validacao-nfe-lote.xlsx' : 'validacao-nfe-lote.csv',
       )
     } catch (err: any) { setError(err.message) }
@@ -426,6 +430,10 @@ export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCre
         </div>
       </div>
 
+      {!!res.summary.ai_extracted_fields?.length && <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+        <Badge tone="warning">Dados complementados com IA</Badge>
+        <p>Confira os valores no DANFE antes de tomar uma decisão.</p>
+      </div>}
       {protocol && <div className="settings-card" role="status" style={{ maxWidth: 'none', marginBottom: 16 }}>
         <Badge tone="warning">{hasProductionProtocol(protocol) ? 'NF-e já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}</Badge>
         <p>Protocolo de autorização no {protocol.source === 'danfe' ? 'DANFE' : 'XML'}: <strong>{protocol.number}</strong>
@@ -674,6 +682,7 @@ export default function NfeValidator({ onPickupCreated, isAdmin }: { onPickupCre
                   <Badge tone={it.decision === 'LIBERAR' ? 'success' : it.decision === 'ERRO' ? 'warning' : 'danger'}>
                     {it.status_label}
                   </Badge>
+                  {!!it.result?.summary.ai_extracted_fields?.length && <Badge tone="info">Extração com IA</Badge>}
                   {it.result?.summary.sefaz_protocol && <Badge tone="warning">
                     {hasProductionProtocol(it.result.summary.sefaz_protocol) ? 'Já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}
                   </Badge>}

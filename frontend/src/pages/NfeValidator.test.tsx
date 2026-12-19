@@ -158,6 +158,26 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(screen.getByText(/Recebido em/)).toBeVisible()
   })
 
+  it('warns when a saved DANFE validation contains values extracted with AI', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 3, filename: 'danfe-exemplo.pdf', created_at: '2028-02-14T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/3')) return jsonResponse({
+        validation_id: 3, decision: 'CORRIGIR_STA', errors_count: 1, warnings_count: 0,
+        summary: { nf_number: '987', ai_extracted_fields: ['issue_date'] },
+        checks: [], items_comparison: [], sta_message: '',
+      })
+      return jsonResponse([])
+    })
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '3')
+    expect(await screen.findByText('Dados complementados com IA')).toBeVisible()
+  })
+
   it.each([
     'A NF está liberada para emissão/coleta.',
     'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',
@@ -290,7 +310,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
               warnings_count: 0,
               divergences: [],
               error_detail: '',
-              result: null,
+              result: { validation_id: 10, summary: {} },
             },
             {
               document_id: 2,
@@ -311,7 +331,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
               warnings_count: 0,
               divergences: ['NCM dos itens: NCM fora da lista', 'Frete (FOB): Frete não é FOB'],
               error_detail: '',
-              result: null,
+              result: { validation_id: 20, summary: {} },
             },
           ],
         }))
@@ -337,6 +357,11 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     await waitFor(() => {
       const exportCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/v1/nfe/export-batch'))
       expect(exportCalls).toHaveLength(2)
+      for (const [index, format] of ['xlsx', 'csv'].entries()) {
+        expect(JSON.parse(String(exportCalls[index][1]?.body))).toMatchObject({
+          rows: [{ document_id: 1, validation_id: 10 }, { document_id: 2, validation_id: 20 }], format,
+        })
+      }
     })
     expect(createUrl).toHaveBeenCalledTimes(2)
     expect(revokeUrl).toHaveBeenCalledTimes(2)
