@@ -426,7 +426,7 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
         </table>
       </div>}
 
-      {(!hasProductionProtocol(protocol) || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
+      {(!protocol || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <strong>{res.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
           <button type="button" className="secondary-action" onClick={() => copyStaMessage(res.sta_message)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>

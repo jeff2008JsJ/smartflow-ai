@@ -103,7 +103,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
       if (path.endsWith('/validations/2')) return jsonResponse({
         validation_id: 2, decision: 'LIBERAR', errors_count: 0, warnings_count: 0,
         summary: { sefaz_protocol: { number: '135260000000001', environment: 'homologation' } },
-        checks: [], items_comparison: [],
+        checks: [], items_comparison: [], sta_message: 'A NF já foi emitida na SEFAZ, conforme o protocolo no XML.',
       })
       return jsonResponse([])
     })
@@ -111,6 +111,7 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
     expect(await screen.findByText('Protocolo de homologação (teste)')).toBeVisible()
     expect(screen.queryByText('NF-e já emitida na SEFAZ')).not.toBeInTheDocument()
+    expect(screen.queryByText('A NF já foi emitida na SEFAZ, conforme o protocolo no XML.')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Autorizar emissão na SEFAZ' })).toBeEnabled()
   })
 
