@@ -283,7 +283,7 @@ def pickup_email_carriers(validation_id: int, user: User = Depends(pickup_user),
             "default_carrier_id": match.id if match else None}
 
 
-def pickup_email_message(db: Session, user: User, validation_id: int, carrier_id: int) -> tuple[list[str], dict]:
+def pickup_email_message(db: Session, user: User, validation_id: int, carrier_id: int) -> tuple[list[str], dict, str]:
     cfg = module_config(db, user)
     validation = pickup_validation(db, user, validation_id)
     carrier = carrier_for(db, user.company_id, carrier_id)
@@ -312,21 +312,22 @@ def pickup_email_message(db: Session, user: User, validation_id: int, carrier_id
         body += "\n\n" + cfg["email_signature"]
     return email_recipients(carrier.email), {
         "subject": subject, "text_body": body, "html_body": email_html(formatted_template(body)),
-    }
+    }, cfg["reply_to"] or user.email
 
 
 @router.get("/from-nfe/{validation_id}/email/{carrier_id}/preview")
 def pickup_email_preview(validation_id: int, carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
-    recipients, message = pickup_email_message(db, user, validation_id, carrier_id)
+    recipients, message, _ = pickup_email_message(db, user, validation_id, carrier_id)
     return {**message, "mailto": email_link(recipients, message["subject"], message["text_body"])}
 
 
 @router.post("/from-nfe/{validation_id}/email/{carrier_id}")
 def send_pickup_email(validation_id: int, carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
-    recipients, message = pickup_email_message(db, user, validation_id, carrier_id)
+    recipients, message, reply_to = pickup_email_message(db, user, validation_id, carrier_id)
     if not recipients:
         raise HTTPException(422, "Informe os e-mails no cadastro da transportadora.")
-    delivery, mailto = deliver(recipients, message["subject"], message["text_body"], message["html_body"], demo=is_demo_user(user))
+    delivery, mailto = deliver(recipients, message["subject"], message["text_body"], message["html_body"],
+                               demo=is_demo_user(user), reply_to=reply_to)
     audit(db, user, "pickup.request_email", f"NF-e: {validation_id}; transportadora: {carrier_id}; {delivery}")
     db.commit()
     return {"delivery": delivery, "mailto": mailto}

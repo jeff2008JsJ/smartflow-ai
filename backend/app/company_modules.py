@@ -1,4 +1,6 @@
 from typing import Any
+from email_validator import EmailNotValidError, validate_email
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models import CompanyModuleConfig, utcnow
@@ -10,6 +12,7 @@ DEFAULT_ENABLED_MODULES: dict[str, bool] = {
 
 NFE_EMAIL_DEFAULTS = {
     "reply_recipients": "",
+    "reply_to": "",
     "correction_subject": "Solicitação de correção — NF-e {nf_number}",
     "correction_body": "Olá, {partner},\n\nIdentificamos as divergências abaixo na NF-e {nf_number}. Por favor, corrija e reenvie para conferência:\n\n{divergences}\n\nObrigado,\n{company}",
     "approval_subject": "Autorização para emitir na SEFAZ — NF-e {nf_number}",
@@ -130,6 +133,16 @@ def save_company_config(
     enabled_modules: dict[str, Any] | None = None,
     nfe_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if nfe_config is not None and "reply_to" in nfe_config:
+        value = nfe_config["reply_to"]
+        try:
+            if not isinstance(value, str):
+                raise EmailNotValidError("Invalid Reply-To")
+            value = value.strip()
+            address = validate_email(value, check_deliverability=False).normalized if value else ""
+        except EmailNotValidError as exc:
+            raise HTTPException(422, "Informe um único endereço de e-mail válido para receber respostas.") from exc
+        nfe_config = {**nfe_config, "reply_to": address}
     row = db.scalar(select(CompanyModuleConfig).where(CompanyModuleConfig.company_id == company_id))
     if not row:
         row = CompanyModuleConfig(

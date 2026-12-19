@@ -91,8 +91,10 @@ def email_recipients(raw: str) -> list[str]:
         raise HTTPException(422, "Confira os endereços de e-mail configurados.") from exc
 
 
-def deliver(recipients: list[str], subject: str, body: str, html_body: str | None = None, *, demo: bool) -> tuple[str, str | None]:
-    failed = [to for to in recipients if demo or not send_email(to, subject, body, html_body)]
+def deliver(recipients: list[str], subject: str, body: str, html_body: str | None = None, *,
+            demo: bool, reply_to: str | None = None) -> tuple[str, str | None]:
+    smtp_options = {"reply_to": reply_to} if reply_to else {}
+    failed = [to for to in recipients if demo or not send_email(to, subject, body, html_body, **smtp_options)]
     if not failed:
         return "sent", None
     delivery = "partial" if len(failed) < len(recipients) else "manual" if demo or not settings.smtp_configured else "failed"
@@ -285,7 +287,8 @@ def reply_to_issuer(validation_id: int, action: ReplyAction,
         raise HTTPException(422, "Configure os destinatários em Configurações > Módulos.")
     message = render_reply(row, action, cfg, user.company.name)
     subject, body = message["subject"], message["text_body"]
-    delivery, mailto = deliver(recipients, subject, body, message["html_body"], demo=is_demo_user(user))
+    reply_to = (cfg["reply_to"] or user.email) if action == "approval" else None
+    delivery, mailto = deliver(recipients, subject, body, message["html_body"], demo=is_demo_user(user), reply_to=reply_to)
     reply = NfeEmailReply(company_id=user.company_id, validation_id=row.id, action=action,
                           recipients=recipients, subject=subject, body=body, delivery=delivery)
     db.add(reply)

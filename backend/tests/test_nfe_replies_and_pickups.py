@@ -162,6 +162,37 @@ def test_pickup_email_uses_selected_company_carrier_and_logistics_from_xml(clien
                for call in send.call_args_list)
 
 
+@pytest.mark.parametrize("configured", [True, False])
+def test_approval_and_pickup_smtp_use_company_reply_to_or_sender_email(client, owner, tenants, monkeypatch, configured):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    modules = "/api/v1/company/modules"
+    reply_to = "fiscal@example.com" if configured else ""
+    cfg = {"reply_to": reply_to, "reply_recipients": "issuer@example.com"}
+    assert client.put(modules, headers=a, json={"nfe_config": cfg}).status_code == 200
+    assert client.put(modules, headers=a, json={"nfe_config": {
+        "reply_to": "fiscal@example.com, invalid@example.com",
+    }}).status_code == 422
+    assert client.get(modules, headers=a).json()["nfe_config"]["reply_to"] == reply_to
+    assert client.get(modules, headers=b).json()["nfe_config"]["reply_to"] == ""
+
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_port", 587)
+    monkeypatch.setattr(settings, "smtp_from", "no-reply@example.com")
+    smtp = MagicMock()
+    monkeypatch.setattr(mailer.smtplib, "SMTP", smtp)
+    validation_id = validate(client, a)["validation_id"]
+    carrier_id = carrier(client, a)
+    issuer = client.post(f"{NFE}/validations/{validation_id}/reply/approval", headers=a)
+    pickup_response = client.post(f"{PICKUPS}/from-nfe/{validation_id}/email/{carrier_id}", headers=a)
+    assert issuer.json()["reply"]["delivery"] == pickup_response.json()["delivery"] == "sent"
+    sends = smtp.return_value.__enter__.return_value.send_message.call_args_list
+    assert len(sends) == 2
+    for call in sends:
+        assert call.args[0]["From"] == "no-reply@example.com"
+        assert call.args[0]["Reply-To"] == (reply_to or "a@empresa-a.com")
+
+
 def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenants, monkeypatch):
     a, b = tenants
     assert client.get(f"{NFE}/validations", headers=a).status_code == 403
@@ -189,7 +220,7 @@ def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenant
     assert fallback["mailto"].startswith("mailto:fiscal@issuer.example.com,expedicao@issuer.example.com?")
     assert "Corrija a NF-e" in calls[0][2]
     assert any(check["message"] in calls[0][2] for check in bad["checks"] if check["status"] == "error")
-    monkeypatch.setattr(nfe_replies, "send_email", lambda *args: calls.append(args) or True)
+    monkeypatch.setattr(nfe_replies, "send_email", lambda *args, **kwargs: calls.append(args) or True)
     assert client.post(f"{bad_route}/reply/correction", headers=a).json()["reply_status"] == "correction_sent"
     approved = client.post(f"{good_route}/reply/approval", headers=a).json()
     assert approved["reply_status"] == "released"

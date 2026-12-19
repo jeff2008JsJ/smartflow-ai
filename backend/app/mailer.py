@@ -8,7 +8,7 @@ log = logging.getLogger("smartflow.mailer")
 ROLE_PT = {"admin": "Administrador", "manager": "Gestor", "member": "Colaborador"}
 
 
-def send_email(to: str, subject: str, text_body: str, html_body: str | None = None) -> bool:
+def send_email(to: str, subject: str, text_body: str, html_body: str | None = None, *, reply_to: str | None = None) -> bool:
     """Envia e-mail via SMTP. Retorna False sem falhar quando SMTP não está configurado ou indisponível."""
     if not settings.smtp_configured:
         return False
@@ -16,6 +16,8 @@ def send_email(to: str, subject: str, text_body: str, html_body: str | None = No
     msg["From"] = settings.smtp_from
     msg["To"] = to
     msg["Subject"] = subject
+    if reply_to:
+        msg["Reply-To"] = reply_to
     msg.set_content(text_body)
     if html_body:
         msg.add_alternative(html_body, subtype="html")

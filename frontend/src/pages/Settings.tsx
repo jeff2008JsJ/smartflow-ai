@@ -255,6 +255,7 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
   const pickupsActive = Boolean(cfgReq.data.enabled_modules?.carrier_pickups)
   const emailFields = [
     ['reply_recipients', 'Destinatários do emissor (separados por vírgula)', 1000],
+    ['reply_to', 'E-mail para receber respostas (Reply-To)', 254],
     ['correction_subject', 'Assunto: divergências para correção', 240],
     ['correction_body', 'Mensagem: divergências para correção', 4000],
     ['approval_subject', 'Assunto: autorização de emissão', 240],
@@ -378,7 +379,9 @@ function ModulesTab({ user, onChanged }: { user: User; onChanged?: () => void })
     {emailFields.map(([key, label, limit]) => <Field key={key} label={label}>
       {key.endsWith('_body') || key === 'correction_guidelines' || key === 'email_signature'
         ? <textarea className="settings-input" rows={4} maxLength={limit} value={nfe[key]} onChange={e => set({ [key]: e.target.value })} disabled={!admin} />
-        : <input className="settings-input" maxLength={limit} value={nfe[key]} onChange={e => set({ [key]: e.target.value })} disabled={!admin} />}
+        : <input className="settings-input" type={key === 'reply_to' ? 'email' : 'text'} maxLength={limit} value={nfe[key]}
+            placeholder={key === 'reply_to' ? 'Em branco: e-mail de quem envia' : undefined}
+            onChange={e => set({ [key]: e.target.value })} disabled={!admin} />}
     </Field>)}
     {admin ? <button className="primary-action" disabled={saving}>{saving ? 'Salvando...' : 'Salvar regras da empresa'}</button>
       : <p className="login-note">Somente administradores podem alterar as regras fiscais da empresa.</p>}
