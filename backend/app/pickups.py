@@ -19,9 +19,9 @@ from app.config import settings
 from app.database import SessionLocal, get_db
 from app.demo import DEMO_USER_EMAIL, is_demo_user
 from app.deps import audit, current_user
-from app.models import Carrier, CarrierPickup, CompanyAlertConfig, PickupEvent, User, utcnow
-from app.nfe import _spreadsheet_safe, _to_float
-from app.nfe_replies import deliver, email_recipients, get_validation, module_config
+from app.models import Carrier, CarrierPickup, CompanyAlertConfig, NfeValidation, PickupEvent, User, utcnow
+from app.nfe import _digits, _norm_text, _spreadsheet_safe, _to_float
+from app.nfe_replies import deliver, email_html, email_link, email_recipients, formatted_template, get_validation, module_config, render_template
 from app.storage import company_dir, save_upload
 
 router = APIRouter(prefix="/api/v1/pickups", tags=["Coletas e Transportadoras"])
@@ -157,11 +157,9 @@ def event_view(row: PickupEvent) -> dict:
 
 def carrier_values(payload: CarrierIn) -> dict:
     values = payload.model_dump()
-    if payload.email:
-        emails = email_recipients(payload.email)
-        if len(emails) != 1:
-            raise HTTPException(422, "Informe um e-mail de contato da transportadora.")
-        values["email"] = emails[0]
+    values["email"] = ",".join(email_recipients(payload.email))
+    if len(values["email"]) > 254:
+        raise HTTPException(422, "Use até 254 caracteres para os e-mails de contato da transportadora.")
     return values
 
 
@@ -220,21 +218,35 @@ def create_pickup(payload: PickupIn, user: User = Depends(pickup_user), db: Sess
     return pickup_view(row, company_sla(db, user.company_id))
 
 
-def pickup_from_validation(db: Session, user: User, validation_id: int) -> CarrierPickup:
-    module_config(db, user)
+def pickup_validation(db: Session, user: User, validation_id: int) -> NfeValidation:
     validation = get_validation(db, user.company_id, validation_id)
     if validation.result["decision"] != "LIBERAR":
         raise HTTPException(409, "Somente uma NF-e sem divergências pode gerar uma coleta.")
+    return validation
+
+
+def matching_carrier(data: dict, candidates: list[Carrier]) -> Carrier | None:
+    tax_id = _digits(data.get("carrier_cnpj"))
+    name = _norm_text(data.get("carrier_name") or "")
+    if tax_id:
+        matches = [carrier for carrier in candidates if _digits(carrier.cnpj) == tax_id]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    matches = [carrier for carrier in candidates if name and _norm_text(carrier.name) == name
+               and (not tax_id or not _digits(carrier.cnpj))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def pickup_from_validation(db: Session, user: User, validation_id: int) -> CarrierPickup:
+    module_config(db, user)
+    validation = pickup_validation(db, user, validation_id)
     existing = select(CarrierPickup).where(CarrierPickup.company_id == user.company_id, CarrierPickup.validation_id == validation.id)
     row = db.scalar(existing)
     if row:
         return row
     data = validation.pickup_data
-    tax_id = "".join(ch for ch in str(data.get("carrier_cnpj") or "") if ch.isdigit())
-    name = str(data.get("carrier_name") or "").strip().casefold()
-    candidates = db.scalars(select(Carrier).where(Carrier.company_id == user.company_id).order_by(Carrier.id))
-    carrier = next((c for c in candidates if (tax_id and tax_id == "".join(ch for ch in c.cnpj if ch.isdigit()))
-                    or (not tax_id and name and name == c.name.casefold())), None)
+    candidates = list(db.scalars(select(Carrier).where(Carrier.company_id == user.company_id).order_by(Carrier.id)))
+    carrier = matching_carrier(data, candidates)
     volumes = _to_float(data.get("volumes_qty"))
     weight = _to_float(data.get("gross_weight"))
     row = CarrierPickup(company_id=user.company_id, validation_id=validation.id, status="draft", **new_tokens(),
@@ -259,6 +271,66 @@ def pickup_from_validation(db: Session, user: User, validation_id: int) -> Carri
 @router.post("/from-nfe/{validation_id}", status_code=201)
 def from_nfe(validation_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     return pickup_view(pickup_from_validation(db, user, validation_id), company_sla(db, user.company_id))
+
+
+@router.get("/from-nfe/{validation_id}/email-carriers")
+def pickup_email_carriers(validation_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    module_config(db, user)
+    validation = pickup_validation(db, user, validation_id)
+    candidates = list(db.scalars(select(Carrier).where(Carrier.company_id == user.company_id).order_by(Carrier.name, Carrier.id)))
+    match = matching_carrier(validation.pickup_data, candidates)
+    return {"carriers": [{"id": row.id, "name": row.name, "email": row.email} for row in candidates],
+            "default_carrier_id": match.id if match else None}
+
+
+def pickup_email_message(db: Session, user: User, validation_id: int, carrier_id: int) -> tuple[list[str], dict, str]:
+    cfg = module_config(db, user)
+    validation = pickup_validation(db, user, validation_id)
+    carrier = carrier_for(db, user.company_id, carrier_id)
+    data = validation.pickup_data
+
+    def amount(field: str, unit: str = "") -> str:
+        value = _to_float(data.get(field))
+        return "Não informado" if value is None else f"{value:g}".replace(".", ",") + unit
+
+    variables = {
+        "nf_number": str(data.get("nf_number") or validation.filename),
+        "partner": str(data.get("emitter_name") or cfg["partner_label"]),
+        "company": user.company.name,
+        "carrier": carrier.name,
+        "carrier_contact": carrier.contact or carrier.name,
+        "pickup_phone": str(data.get("pickup_phone") or "Não informado"),
+        "pickup_address": str(data.get("pickup_address") or "Não informado"),
+        "recipient": str(data.get("recipient_name") or "Não informado"),
+        "delivery_address": str(data.get("delivery_address") or "Não informado"),
+        "volumes": amount("volumes_qty"),
+        "gross_weight": amount("gross_weight", " kg"),
+    }
+    subject = " ".join(render_template(cfg["pickup_subject"], variables).split())[:240]
+    body = render_template(cfg["pickup_body"], variables).strip()
+    if cfg["email_signature"]:
+        body += "\n\n" + cfg["email_signature"]
+    return email_recipients(carrier.email), {
+        "subject": subject, "text_body": body, "html_body": email_html(formatted_template(body)),
+    }, cfg["reply_to"] or user.email
+
+
+@router.get("/from-nfe/{validation_id}/email/{carrier_id}/preview")
+def pickup_email_preview(validation_id: int, carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    recipients, message, _ = pickup_email_message(db, user, validation_id, carrier_id)
+    return {**message, "mailto": email_link(recipients, message["subject"], message["text_body"])}
+
+
+@router.post("/from-nfe/{validation_id}/email/{carrier_id}")
+def send_pickup_email(validation_id: int, carrier_id: int, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
+    recipients, message, reply_to = pickup_email_message(db, user, validation_id, carrier_id)
+    if not recipients:
+        raise HTTPException(422, "Informe os e-mails no cadastro da transportadora.")
+    delivery, mailto = deliver(recipients, message["subject"], message["text_body"], message["html_body"],
+                               demo=is_demo_user(user), reply_to=reply_to)
+    audit(db, user, "pickup.request_email", f"NF-e: {validation_id}; transportadora: {carrier_id}; {delivery}")
+    db.commit()
+    return {"delivery": delivery, "mailto": mailto}
 
 
 @router.get("/report/{fmt}")
@@ -396,9 +468,10 @@ def send_reminder(pickup_id: int, user: User = Depends(pickup_user), db: Session
     if pickup.tracking_token:
         body += f"\nLink de acompanhamento (somente leitura): {base}/#coleta={pickup.tracking_token}\n"
     body += f"\n{user.company.name}"
-    delivery, mailto = deliver([carrier.email], subject, body, demo=is_demo_user(user))
+    delivery, mailto = deliver(email_recipients(carrier.email), subject, body, demo=is_demo_user(user))
     row = event(db, pickup, "reminder", f"Cobrança por e-mail para {carrier.email}: "
-                + {"sent": "enviada.", "manual": "preparada para envio manual.", "failed": "falha no envio."}[delivery])
+                + {"sent": "enviada.", "manual": "preparada para envio manual.",
+                   "partial": "envio parcial.", "failed": "falha no envio."}[delivery])
     audit(db, user, "pickup.reminder", f"{pickup.id}: {delivery}")
     db.commit()
     return {"event": event_view(row), "delivery": delivery, "mailto": mailto}

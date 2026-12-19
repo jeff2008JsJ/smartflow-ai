@@ -77,6 +77,7 @@ function PickupHistory({ pickup, carrier }: { pickup: Pickup; carrier?: Carrier 
           const response = await api<{ delivery: string; mailto: string | null }>(`${url}/reminder`, { method: 'POST' })
           setMailto(response.mailto ?? '')
           if (response.delivery === 'sent') setNotice('Cobrança enviada por e-mail.')
+          if (response.delivery === 'partial') setNotice('Cobrança enviada a parte dos destinatários.')
           await history.reload()
         })}>Cobrar transportadora</button>}
       {mailto && <a className="secondary-action" href={mailto}>Abrir no aplicativo de e-mail</a>}
@@ -205,9 +206,9 @@ export default function CarrierPickups({ initialPickupId }: { initialPickupId?: 
     </table></div> : <p className="muted">Nenhuma transportadora cadastrada.</p>}
     {carrierEdit && <Modal title={carrierEdit.id ? 'Editar transportadora' : 'Nova transportadora'} onClose={() => setCarrierEdit(null)}>
       <form className="form-grid" onSubmit={saveCarrier}>
-        {([['name', 'Nome', 180], ['cnpj', 'CNPJ', 20], ['contact', 'Pessoa de contato', 120], ['email', 'E-mail', 254], ['phone', 'Telefone', 40]] as const).map(([key, label, limit]) =>
+        {([['name', 'Nome', 180], ['cnpj', 'CNPJ', 20], ['contact', 'Pessoa de contato', 120], ['email', 'E-mails (separados por vírgula)', 254], ['phone', 'Telefone', 40]] as const).map(([key, label, limit]) =>
           <Field key={key} label={label}><input className="settings-input" type={key === 'email' ? 'email' : key === 'phone' ? 'tel' : 'text'}
-            required={key === 'name'} maxLength={limit} value={carrierEdit[key]} onChange={e => setCarrierEdit({ ...carrierEdit, [key]: e.target.value })} /></Field>)}
+            required={key === 'name'} multiple={key === 'email'} maxLength={limit} value={carrierEdit[key]} onChange={e => setCarrierEdit({ ...carrierEdit, [key]: e.target.value })} /></Field>)}
         <Alert>{error}</Alert><button className="primary-action" disabled={saving}>Salvar transportadora</button>
       </form>
     </Modal>}

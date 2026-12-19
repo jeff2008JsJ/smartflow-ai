@@ -10,7 +10,7 @@ from app import alerts, mailer, nfe_replies, pickups
 from app.config import settings
 from app.database import SessionLocal
 from app.demo import DEMO_XML_VALID
-from app.models import CompanyAlertConfig, User, utcnow
+from app.models import CompanyAlertConfig, CompanyModuleConfig, NfeValidation, User, utcnow
 
 NFE = "/api/v1/nfe"
 PICKUPS = "/api/v1/pickups"
@@ -49,6 +49,183 @@ def pickup(client, headers, carrier_id, **overrides):
     return result.json()
 
 
+def test_authorized_xml_exposes_sefaz_protocol_and_cannot_send_emission_email(client, owner, tenants, monkeypatch):
+    a, _ = tenants
+    enable(client, owner, "Empresa A")
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(nfe_replies, "send_email", send)
+    stamp = "2026-12-10T10:16:00-03:00"
+    protocol = (
+        "<protNFe><infProt><chNFe>35261222333444000181550010000004381000004381</chNFe>"
+        f"<dhRecbto>{stamp}</dhRecbto><nProt>135260000000001</nProt><cStat>100</cStat></infProt></protNFe>"
+    )
+    xml = DEMO_XML_VALID.replace("</nfeProc>", protocol + "</nfeProc>")
+    data = validate(client, a, xml=xml)
+    assert data["decision"] == "LIBERAR"
+    expected = {"number": "135260000000001", "received_at": stamp, "environment": "production"}
+    assert data["summary"]["sefaz_protocol"] == expected
+    assert "já foi emitida" in data["sta_message"]
+    route = f"{NFE}/validations/{data['validation_id']}"
+    assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"] == expected
+    assert client.get(route + "/reply/approval/preview", headers=a).status_code == 409
+    assert client.post(route + "/reply/approval", headers=a).status_code == 409
+    send.assert_not_called()
+
+    rejected = validate(client, a, xml=xml.replace("<cStat>100</cStat>", "<cStat>301</cStat>"))
+    assert rejected["summary"]["sefaz_protocol"] is None
+    preview = client.get(f"{NFE}/validations/{rejected['validation_id']}/reply/approval/preview", headers=a)
+    assert preview.status_code == 200
+    assert "Você pode emitir a nota fiscal na SEFAZ" in preview.json()["text_body"]
+    assert "<li>Responda a este e-mail com o DANFE em PDF e o XML autorizado.</li>" in preview.json()["html_body"]
+    send.assert_not_called()
+
+    assert client.put("/api/v1/company/modules", headers=a, json={"nfe_config": {
+        "reply_recipients": "fiscal@example.com",
+    }}).status_code == 200
+    test_xml = xml.replace("<infProt>", "<infProt><tpAmb>2</tpAmb>")
+    homologation = validate(client, a, xml=test_xml)
+    assert homologation["summary"]["sefaz_protocol"] == {**expected, "environment": "homologation"}
+    assert "liberada para emissão" in homologation["sta_message"]
+    route = f"{NFE}/validations/{homologation['validation_id']}/reply/approval"
+    assert client.get(route + "/preview", headers=a).status_code == 200
+    assert client.post(route, headers=a).json()["reply_status"] == "released"
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("open_first", ["detail", "approval"])
+def test_legacy_validation_keeps_recovered_protocol_after_xml_is_deleted(client, owner, tenants, open_first):
+    a, _ = tenants
+    enable(client, owner, "Empresa A")
+    xml = DEMO_XML_VALID.replace("</nfeProc>", "<protNFe><infProt><tpAmb>1</tpAmb><cStat>100</cStat>"
+                                "<nProt>135260000000001</nProt></infProt></protNFe></nfeProc>")
+    validation_id = validate(client, a, xml=xml)["validation_id"]
+    with SessionLocal() as db:
+        row = db.get(NfeValidation, validation_id)
+        document_id = row.document_id
+        row.result = {**row.result, "summary": {key: value for key, value in row.result["summary"].items()
+                                                if key != "sefaz_protocol"}}
+        db.commit()
+
+    route = f"{NFE}/validations/{validation_id}"
+    approval = route + "/reply/approval"
+    if open_first == "detail":
+        assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"]["number"] == "135260000000001"
+    else:
+        assert client.post(approval, headers=a).status_code == 409
+    assert client.delete(f"/api/v1/documents/{document_id}", headers=a).status_code == 204
+    assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"]["environment"] == "production"
+    assert client.post(approval, headers=a).status_code == 409
+
+
+def test_pickup_email_uses_selected_company_carrier_and_logistics_from_xml(client, owner, tenants, monkeypatch):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    match = client.post(f"{PICKUPS}/carriers", headers=a, json={
+        "name": "Transportadora Padrão", "cnpj": "33.444.555/0001-81", "email": "padrao@carrier.example.com",
+    }).json()
+    selected = client.post(f"{PICKUPS}/carriers", headers=a, json={
+        "name": "Transportadora Alternativa", "contact": "Equipe de Coletas",
+        "email": "coletas@carrier.example.com,agenda@carrier.example.com",
+    }).json()
+    foreign = carrier(client, b)
+    xml = DEMO_XML_VALID.replace("</dest>", "</dest><retirada><xLgr>Rua Fictícia</xLgr><nro>10</nro>"
+                                "<xMun>Cidade Exemplo</xMun><UF>SP</UF><fone>11900000000</fone></retirada>"
+                                "<entrega><xLgr>Avenida de Teste</xLgr><nro>20</nro></entrega>")
+    xml = xml.replace("</transp>", "<vol><qVol>1</qVol><pesoB>2.500</pesoB><pesoL>2</pesoL></vol></transp>")
+    data = validate(client, a, xml=xml)
+    route = f"{PICKUPS}/from-nfe/{data['validation_id']}"
+    options = client.get(route + "/email-carriers", headers=a).json()
+    assert {row["id"] for row in options["carriers"]} == {match["id"], selected["id"]}
+    assert options["default_carrier_id"] == match["id"]
+    assert client.get(f"{route}/email/{foreign}/preview", headers=a).status_code == 404
+    assert client.post(f"{route}/email/{selected['id']}", headers=b).status_code == 404
+
+    assert client.put("/api/v1/company/modules", headers=a, json={"nfe_config": {
+        "pickup_subject": "{carrier} | Coleta da NF {nf_number}",
+    }}).status_code == 200
+    email = f"{route}/email/{selected['id']}"
+    preview = client.get(email + "/preview", headers=a).json()
+    assert preview["subject"] == "Transportadora Alternativa | Coleta da NF 000438"
+    for fragment in ("Equipe de Coletas", "Rua Fictícia, 10", "Cidade Exemplo/SP", "Avenida de Teste, 20",
+                     "11900000000", "Volumes: 3", "Peso bruto: 22,5 kg"):
+        assert fragment in preview["text_body"]
+        assert fragment in preview["html_body"]
+    assert "<li>Remetente:" in preview["html_body"]
+    assert preview["mailto"].startswith("mailto:coletas@carrier.example.com,agenda@carrier.example.com?")
+
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(nfe_replies, "send_email", send)
+    assert client.post(email, headers=a).json() == {"delivery": "sent", "mailto": None}
+    assert [call.args[0] for call in send.call_args_list] == ["coletas@carrier.example.com", "agenda@carrier.example.com"]
+    assert all(call.args[1:] == (preview["subject"], preview["text_body"], preview["html_body"])
+               for call in send.call_args_list)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_approval_and_pickup_smtp_use_company_reply_to_or_sender_email(client, owner, tenants, monkeypatch, configured):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    modules = "/api/v1/company/modules"
+    reply_to = "fiscal@example.com" if configured else ""
+    cfg = {"reply_to": reply_to, "reply_recipients": "issuer@example.com"}
+    assert client.put(modules, headers=a, json={"nfe_config": cfg}).status_code == 200
+    assert client.put(modules, headers=a, json={"nfe_config": {
+        "reply_to": "fiscal@example.com, invalid@example.com",
+    }}).status_code == 422
+    assert client.get(modules, headers=a).json()["nfe_config"]["reply_to"] == reply_to
+    assert client.get(modules, headers=b).json()["nfe_config"]["reply_to"] == ""
+
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_port", 587)
+    monkeypatch.setattr(settings, "smtp_from", "no-reply@example.com")
+    smtp = MagicMock()
+    monkeypatch.setattr(mailer.smtplib, "SMTP", smtp)
+    validation_id = validate(client, a)["validation_id"]
+    carrier_id = carrier(client, a)
+    issuer = client.post(f"{NFE}/validations/{validation_id}/reply/approval", headers=a)
+    pickup_response = client.post(f"{PICKUPS}/from-nfe/{validation_id}/email/{carrier_id}", headers=a)
+    assert issuer.json()["reply"]["delivery"] == pickup_response.json()["delivery"] == "sent"
+    sends = smtp.return_value.__enter__.return_value.send_message.call_args_list
+    assert len(sends) == 2
+    for call in sends:
+        assert call.args[0]["From"] == "no-reply@example.com"
+        assert call.args[0]["Reply-To"] == (reply_to or "a@empresa-a.com")
+
+
+def test_stored_legacy_approval_templates_use_new_defaults_without_changing_custom_values(client, owner, tenants):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    legacy_subject = "Emissão autorizada — NF-e {nf_number}"
+    legacy_body = "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}"
+    with SessionLocal() as db:
+        config_a = db.scalar(select(CompanyModuleConfig).join(User, User.company_id == CompanyModuleConfig.company_id)
+                             .where(User.email == "a@empresa-a.com"))
+        config_b = db.scalar(select(CompanyModuleConfig).join(User, User.company_id == CompanyModuleConfig.company_id)
+                             .where(User.email == "b@empresa-b.com"))
+        config_a.nfe_config = {**config_a.nfe_config, "approval_subject": legacy_subject, "approval_body": legacy_body}
+        config_b.nfe_config = {**config_b.nfe_config, "approval_subject": "Equipe Fiscal | " + legacy_subject,
+                               "approval_body": legacy_body + "\nEquipe Fiscal"}
+        config_id = config_a.id
+        db.commit()
+
+    for headers, expected_subject, expected_text in [
+        (a, "Autorização para emitir na SEFAZ — NF-e 000438", "Responda a este e-mail com o DANFE em PDF"),
+        (b, "Equipe Fiscal | Emissão autorizada — NF-e 000438", "Obrigado,\nEmpresa B\nEquipe Fiscal"),
+    ]:
+        validation_id = validate(client, headers)["validation_id"]
+        response = client.get(f"{NFE}/validations/{validation_id}/reply/approval/preview", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["subject"] == expected_subject
+        assert expected_text in response.json()["text_body"]
+
+    with SessionLocal() as db:
+        config = db.get(CompanyModuleConfig, config_id).nfe_config
+        assert config["approval_subject"] == legacy_subject
+        assert config["approval_body"] == legacy_body
+
+
 def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenants, monkeypatch):
     a, b = tenants
     assert client.get(f"{NFE}/validations", headers=a).status_code == 403
@@ -76,7 +253,7 @@ def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenant
     assert fallback["mailto"].startswith("mailto:fiscal@issuer.example.com,expedicao@issuer.example.com?")
     assert "Corrija a NF-e" in calls[0][2]
     assert any(check["message"] in calls[0][2] for check in bad["checks"] if check["status"] == "error")
-    monkeypatch.setattr(nfe_replies, "send_email", lambda *args: calls.append(args) or True)
+    monkeypatch.setattr(nfe_replies, "send_email", lambda *args, **kwargs: calls.append(args) or True)
     assert client.post(f"{bad_route}/reply/correction", headers=a).json()["reply_status"] == "correction_sent"
     approved = client.post(f"{good_route}/reply/approval", headers=a).json()
     assert approved["reply_status"] == "released"

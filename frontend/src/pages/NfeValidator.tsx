@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react'
 import { CheckCircle2, Copy, Download, FileCheck2, FileSpreadsheet, Layers, Upload, XCircle } from 'lucide-react'
 import { api, downloadPost, fmtDateTime, upload } from '../api'
-import { Alert, Badge, Loading, PageHead, useAsync } from '../ui'
+import { Alert, Badge, Field, Loading, PageHead, useAsync } from '../ui'
 
 type Doc = { id: number; original_name: string; created_at: string }
 type Check = { field: string; status: 'ok' | 'error' | 'warning'; found: string; expected: string; message: string }
@@ -17,14 +17,14 @@ type ValidationResult = {
   decision: 'LIBERAR' | 'CORRIGIR_STA'
   errors_count: number
   warnings_count: number
-  summary: Record<string, any>
+  summary: Record<string, any> & { sefaz_protocol?: { number: string; received_at: string; environment?: 'production' | 'homologation' } | null }
   checks: Check[]
   items_comparison: ItemRow[]
   sta_message: string
 }
 type ReplyStatus = 'pending' | 'correction_sent' | 'released'
 type Reply = { id: number; action: 'correction' | 'approval'; recipients: string[]; subject: string; delivery: string; created_at: string }
-type ReplyPreview = { subject: string; text_body: string; html_body: string }
+type ReplyPreview = { subject: string; text_body: string; html_body: string; mailto?: string | null }
 type Recent = { id: number; filename: string; created_at: string; status: ReplyStatus }
 const replyStatus: Record<ReplyStatus, string> = { pending: 'Pendente', correction_sent: 'Divergências enviadas', released: 'Liberada' }
 const replyDelivery: Record<string, string> = { sent: 'Enviado via SMTP', manual: 'Preparado para envio manual', failed: 'Falha no envio', partial: 'Envio parcial' }
@@ -63,43 +63,13 @@ type BatchResult = {
 const fmtBrl = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }))
 const isPdfOrImg = (name: string) => /\.(pdf|xml|png|jpe?g|webp|bmp|tiff?)$/i.test(name)
 const isWorkbook = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
+const hasProductionProtocol = (protocol: ValidationResult['summary']['sefaz_protocol']) =>
+  Boolean(protocol && protocol.environment !== 'homologation')
 
-function ValidationActions({ result, onReply, onPickupCreated }: { result: ValidationResult; onReply: () => void; onPickupCreated?: (id: number) => void }) {
-  const [status, setStatus] = useState(result.reply_status ?? 'pending')
-  const [replies, setReplies] = useState(result.replies ?? [])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [mailto, setMailto] = useState('')
-  const [preview, setPreview] = useState<ReplyPreview | null>(null)
+function EmailPreview({ title, preview }: { title: string; preview: ReplyPreview }) {
   const [copyNotice, setCopyNotice] = useState('')
-  const approved = result.decision === 'LIBERAR'
-  const replyUrl = `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`
-  async function send() {
-    setBusy(true); setError(''); setMailto('')
-    try {
-      const data = await api<{ reply: Reply; reply_status: ReplyStatus; mailto: string | null }>(
-        replyUrl, { method: 'POST' })
-      setReplies(previous => [data.reply, ...previous])
-      setStatus(data.reply_status)
-      setMailto(data.mailto ?? '')
-      onReply()
-    } catch (err: any) { setError(err.message) }
-    finally { setBusy(false) }
-  }
-  async function togglePreview() {
-    setError(''); setCopyNotice('')
-    if (preview) {
-      setPreview(null)
-      return
-    }
-    setBusy(true)
-    try {
-      setPreview(await api<ReplyPreview>(`${replyUrl}/preview`))
-    } catch (err: any) { setError(err.message) }
-    finally { setBusy(false) }
-  }
+  const [error, setError] = useState('')
   async function copyPreview() {
-    if (!preview) return
     setError(''); setCopyNotice('')
     if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
       try {
@@ -120,6 +90,96 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
       setError('Não foi possível copiar. Selecione e copie o conteúdo na prévia.')
     }
   }
+  return <section aria-label={title}>
+    <p><strong>Assunto:</strong> {preview.subject}</p>
+    <iframe title={title} sandbox="" srcDoc={preview.html_body} style={{ width: '100%', height: 360, border: '1px solid #cbd5e1', background: '#fff' }} />
+    <button className="secondary-action" type="button" onClick={copyPreview}><Copy size={14} /> Copiar formatado (Outlook)</button>
+    <Alert>{error}</Alert><Alert kind="success">{copyNotice}</Alert>
+  </section>
+}
+
+function PickupEmail({ validationId }: { validationId: number }) {
+  const url = `/api/v1/pickups/from-nfe/${validationId}`
+  const options = useAsync<{ carriers: { id: number; name: string; email: string }[]; default_carrier_id: number | null }>(
+    () => api(`${url}/email-carriers`), [url])
+  const [selection, setSelection] = useState<string | null>(null)
+  const [preview, setPreview] = useState<ReplyPreview | null>(null)
+  const [sent, setSent] = useState<{ delivery: string; mailto: string | null } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const carrierId = selection ?? String(options.data?.default_carrier_id ?? '')
+  const carrier = options.data?.carriers.find(row => String(row.id) === carrierId)
+  const emailUrl = `${url}/email/${carrierId}`
+  const mailto = sent ? sent.mailto : preview?.mailto
+
+  async function run(send: boolean) {
+    setBusy(true); setError('')
+    try {
+      if (send) setSent(await api(emailUrl, { method: 'POST' }))
+      else setPreview(await api(`${emailUrl}/preview`))
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+
+  return <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+    <h3>E-mail de solicitação de coleta</h3>
+    {options.loading && <Loading />}
+    {options.data && (options.data.carriers.length ? <>
+      <Field label="Transportadora para coleta"><select className="settings-input" value={carrierId} disabled={busy}
+        onChange={event => { setSelection(event.target.value); setPreview(null); setSent(null); setError('') }}>
+        <option value="">Selecione...</option>
+        {options.data.carriers.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+      </select></Field>
+      {carrier && <p className="muted">{carrier.email ? `Para: ${carrier.email}` : 'Cadastre o e-mail da transportadora para enviar pela plataforma.'}</p>}
+      {!preview && <button type="button" className="secondary-action" disabled={busy || !carrier} onClick={() => run(false)}>Prévia do e-mail de coleta</button>}
+      {preview && <>
+        <EmailPreview key={carrierId} title="Prévia do e-mail de coleta" preview={preview} />
+        <div className="row-actions" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="primary-action" disabled={busy || !carrier?.email || Boolean(sent)} onClick={() => run(true)}>Enviar e-mail de coleta</button>
+          {mailto && <a className="secondary-action" href={mailto}>Abrir e-mail de coleta no aplicativo</a>}
+        </div>
+        <p className="muted">Revise os dados antes de enviar. Se precisar anexar o DANFE ou o XML, use seu aplicativo de e-mail.</p>
+      </>}
+      {sent && <p role="status">{replyDelivery[sent.delivery]}</p>}
+    </> : <p className="muted">Cadastre uma transportadora no módulo Coletas e Transportadoras.</p>)}
+    <Alert>{error || options.error}</Alert>
+  </div>
+}
+
+function ValidationActions({ result, onReply, onPickupCreated }: { result: ValidationResult; onReply: () => void; onPickupCreated?: (id: number) => void }) {
+  const [status, setStatus] = useState(result.reply_status ?? 'pending')
+  const [replies, setReplies] = useState(result.replies ?? [])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [mailto, setMailto] = useState('')
+  const [preview, setPreview] = useState<ReplyPreview | null>(null)
+  const approved = result.decision === 'LIBERAR'
+  const alreadyIssued = approved && hasProductionProtocol(result.summary.sefaz_protocol)
+  const replyUrl = `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`
+  async function send() {
+    setBusy(true); setError(''); setMailto('')
+    try {
+      const data = await api<{ reply: Reply; reply_status: ReplyStatus; mailto: string | null }>(
+        replyUrl, { method: 'POST' })
+      setReplies(previous => [data.reply, ...previous])
+      setStatus(data.reply_status)
+      setMailto(data.mailto ?? '')
+      onReply()
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  async function togglePreview() {
+    setError('')
+    if (preview) {
+      setPreview(null)
+      return
+    }
+    setBusy(true)
+    try {
+      setPreview(await api<ReplyPreview>(`${replyUrl}/preview`))
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
   async function createPickup() {
     setBusy(true); setError('')
     try {
@@ -128,30 +188,26 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
     } catch (err: any) { setError(err.message) }
     finally { setBusy(false) }
   }
+  const emailLink = mailto || (status === 'pending' ? preview?.mailto : null)
   return <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
-    <div className="module-title"><h3>Resposta ao emissor</h3><Badge tone={status === 'pending' ? 'warning' : 'success'}>{replyStatus[status]}</Badge></div>
+    <div className="module-title"><h3>Resposta ao emissor</h3><Badge tone={status === 'pending' && !alreadyIssued ? 'warning' : 'success'}>{alreadyIssued ? 'Já emitida' : replyStatus[status]}</Badge></div>
     <div className="row-actions" style={{ flexWrap: 'wrap' }}>
-      <button className="primary-action" type="button" disabled={busy || status !== 'pending'} onClick={send}>
+      {!alreadyIssued && <button className="primary-action" type="button" disabled={busy || status !== 'pending'} onClick={send}>
         {approved ? 'Autorizar emissão na SEFAZ' : 'Enviar divergências para correção'}
-      </button>
-      {!approved && <button className="secondary-action" type="button" disabled={busy} aria-expanded={Boolean(preview)} onClick={togglePreview}>
+      </button>}
+      {!alreadyIssued && <button className="secondary-action" type="button" disabled={busy} aria-expanded={Boolean(preview)} onClick={togglePreview}>
         {preview ? 'Fechar prévia do e-mail' : 'Prévia do e-mail'}
       </button>}
       {approved && onPickupCreated && <button className="secondary-action" type="button" disabled={busy} onClick={createPickup}>Criar coleta</button>}
-      {mailto && <a className="secondary-action" href={mailto}>Abrir no aplicativo de e-mail</a>}
+      {emailLink && <a className="secondary-action" href={emailLink}>Abrir no aplicativo de e-mail</a>}
     </div>
     <Alert>{error}</Alert>
-    {preview && <section aria-label="Prévia da resposta ao emissor">
-      <p><strong>Assunto:</strong> {preview.subject}</p>
-      <iframe title="Prévia do e-mail de divergências" sandbox="" srcDoc={preview.html_body} style={{ width: '100%', height: 360, border: '1px solid #cbd5e1', background: '#fff' }} />
-      <button className="secondary-action" type="button" onClick={copyPreview}><Copy size={14} /> Copiar formatado (Outlook)</button>
-      <Alert kind="success">{copyNotice}</Alert>
-    </section>}
+    {preview && <EmailPreview title={approved ? 'Prévia do e-mail de autorização de emissão' : 'Prévia do e-mail de divergências'} preview={preview} />}
     <h4 className="sub-title">Histórico de envios</h4>
     {replies.length ? <ul>{replies.map(reply => <li key={reply.id}>
       <strong>{replyDelivery[reply.delivery]}</strong> · {fmtDateTime(reply.created_at)} · {reply.subject} — {reply.recipients.join(', ')}
     </li>)}</ul> : <p className="muted">Nenhum envio registrado para esta validação.</p>}
-    {mailto && <p className="muted">A plataforma não confirma envios feitos no aplicativo de e-mail.</p>}
+    {emailLink && <p className="muted">A plataforma não confirma envios feitos no aplicativo de e-mail.</p>}
   </div>
 }
 
@@ -301,6 +357,10 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
   }
 
   function renderSingleDetails(res: ValidationResult) {
+    const protocol = res.summary.sefaz_protocol
+    const issuerMessage = protocol?.environment === 'homologation' && res.decision === 'LIBERAR'
+      ? res.sta_message.replace('A NF já foi emitida na SEFAZ, conforme o protocolo no XML.', 'A NF está liberada para emissão/coleta.')
+      : res.sta_message
     return <>
       <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16, borderLeft: `5px solid ${res.decision === 'LIBERAR' ? '#2e9e6f' : '#d55b5b'}` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -325,7 +385,14 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
         </div>
       </div>
 
+      {protocol && <div className="settings-card" role="status" style={{ maxWidth: 'none', marginBottom: 16 }}>
+        <Badge tone="warning">{hasProductionProtocol(protocol) ? 'NF-e já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}</Badge>
+        <p>Protocolo de autorização no XML: <strong>{protocol.number}</strong>
+          {protocol.received_at && <> · Recebido em {new Date(protocol.received_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</>}</p>
+      </div>}
       {res.validation_id != null && <ValidationActions key={`${res.validation_id}-${historyVersion}`} result={res} onReply={recent.reload} onPickupCreated={onPickupCreated} />}
+      {res.validation_id != null && res.decision === 'LIBERAR' && onPickupCreated &&
+        <PickupEmail key={res.validation_id} validationId={res.validation_id} />}
       <div className="table-card" style={{ marginBottom: 16 }}>
         <table>
           <thead><tr><th>Verificação</th><th>Status</th><th>Encontrado na NF</th><th>Esperado</th><th>Detalhe</th></tr></thead>
@@ -362,13 +429,13 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
         </table>
       </div>}
 
-      <div className="settings-card" style={{ maxWidth: 'none' }}>
+      {(!hasProductionProtocol(protocol) || res.decision !== 'LIBERAR') && <div className="settings-card" style={{ maxWidth: 'none' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <strong>{res.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
-          <button type="button" className="secondary-action" onClick={() => copyStaMessage(res.sta_message)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
+          <button type="button" className="secondary-action" onClick={() => copyStaMessage(issuerMessage)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
         </div>
-        <pre className="doc-preview" style={{ margin: 0 }}>{res.sta_message}</pre>
-      </div>
+        <pre className="doc-preview" style={{ margin: 0 }}>{issuerMessage}</pre>
+      </div>}
     </>
   }
 
@@ -563,6 +630,9 @@ export default function NfeValidator({ onPickupCreated }: { onPickupCreated?: (i
                   <Badge tone={it.decision === 'LIBERAR' ? 'success' : it.decision === 'ERRO' ? 'warning' : 'danger'}>
                     {it.status_label}
                   </Badge>
+                  {it.result?.summary.sefaz_protocol && <Badge tone="warning">
+                    {hasProductionProtocol(it.result.summary.sefaz_protocol) ? 'Já emitida na SEFAZ' : 'Protocolo de homologação (teste)'}
+                  </Badge>}
                 </td>
                 <td><strong>{it.nf_number || '—'}</strong></td>
                 <td>{it.document_name}</td>

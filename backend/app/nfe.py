@@ -243,11 +243,26 @@ def _xml_find_text(elem, path: list[str]) -> str:
     return (cur.text or "").strip() if cur is not None else ""
 
 
+def _xml_address(inf, path: list[str]) -> str:
+    street, number, extra, district, city, uf, cep = (
+        _xml_find_text(inf, [*path, field]) for field in ("xLgr", "nro", "xCpl", "xBairro", "xMun", "UF", "CEP")
+    )
+    return " — ".join(filter(None, (", ".join(filter(None, (street, number, extra))), district,
+                                   "/".join(filter(None, (city, uf))), f"CEP {cep}" if cep else "")))
+
+
+def _xml_volume_total(inf, field: str) -> float | None:
+    values = [_to_float(_xml_find_text(vol, [field])) for transp in inf if _xml_local_name(transp.tag) == "transp"
+              for vol in transp if _xml_local_name(vol.tag) == "vol"]
+    known = [value for value in values if value is not None]
+    return sum(known) if known and len(known) == len(values) else None
+
+
 def parse_nfe_xml(xml_text: str) -> dict[str, Any] | None:
     """Deterministically parses a Brazilian SEFAZ NF-e XML (<nfeProc> or <NFe>)."""
     import xml.etree.ElementTree as ET
 
-    if "<infNFe" not in xml_text and "<NFe" not in xml_text:
+    if not xml_text.lstrip().startswith("<"):
         return None
     try:
         root = ET.fromstring(xml_text.strip())
@@ -263,6 +278,16 @@ def parse_nfe_xml(xml_text: str) -> dict[str, Any] | None:
         return None
 
     access_key = _digits(inf.attrib.get("Id", ""))
+    prot_path = ["protNFe", "infProt"]
+    protocol_number = _xml_find_text(root, [*prot_path, "nProt"])
+    protocol_key = _xml_find_text(root, [*prot_path, "chNFe"])
+    protocol_status = _xml_find_text(root, [*prot_path, "cStat"])
+    sefaz_protocol = None
+    if (protocol_number and protocol_status in ("", "100", "150")
+            and (not protocol_key or protocol_key == access_key)):
+        environments = (_xml_find_text(root, [*prot_path, "tpAmb"]), _xml_find_text(inf, ["ide", "tpAmb"]))
+        sefaz_protocol = {"number": protocol_number, "received_at": _xml_find_text(root, [*prot_path, "dhRecbto"]),
+                          "environment": "homologation" if "2" in environments else "production"}
     freight_map = {
         "0": "0 - Por conta do remetente (CIF)",
         "1": "1 - Por conta do destinatário (FOB)",
@@ -305,18 +330,22 @@ def parse_nfe_xml(xml_text: str) -> dict[str, Any] | None:
         "issue_date": (_xml_find_text(inf, ["ide", "dhEmi"]) or _xml_find_text(inf, ["ide", "dEmi"]))[:10],
         "is_preview": False,
         "access_key": access_key,
+        "sefaz_protocol": sefaz_protocol,
         "natureza_operacao": _xml_find_text(inf, ["ide", "natOp"]),
         "emitter_name": _xml_find_text(inf, ["emit", "xNome"]),
         "emitter_cnpj": _digits(_xml_find_text(inf, ["emit", "CNPJ"])),
         "emitter_uf": _xml_find_text(inf, ["emit", "enderEmit", "UF"]).upper(),
+        "pickup_address": _xml_address(inf, ["retirada"]) or _xml_address(inf, ["emit", "enderEmit"]),
+        "pickup_phone": _xml_find_text(inf, ["retirada", "fone"]) or _xml_find_text(inf, ["emit", "enderEmit", "fone"]),
         "recipient_name": _xml_find_text(inf, ["dest", "xNome"]),
         "recipient_cnpj": _digits(_xml_find_text(inf, ["dest", "CNPJ"])),
+        "delivery_address": _xml_address(inf, ["entrega"]) or _xml_address(inf, ["dest", "enderDest"]),
         "carrier_name": _xml_find_text(inf, ["transp", "transporta", "xNome"]),
         "carrier_cnpj": _digits(_xml_find_text(inf, ["transp", "transporta", "CNPJ"])),
         "freight_mode": freight_map.get(mod_frete, mod_frete),
-        "volumes_qty": _to_float(_xml_find_text(inf, ["transp", "vol", "qVol"])),
-        "gross_weight": _to_float(_xml_find_text(inf, ["transp", "vol", "pesoB"])),
-        "net_weight": _to_float(_xml_find_text(inf, ["transp", "vol", "pesoL"])),
+        "volumes_qty": _xml_volume_total(inf, "qVol"),
+        "gross_weight": _xml_volume_total(inf, "pesoB"),
+        "net_weight": _xml_volume_total(inf, "pesoL"),
         "products_total": _to_float(_xml_find_text(inf, ["total", "ICMSTot", "vProd"])),
         "ipi_total": _to_float(_xml_find_text(inf, ["total", "ICMSTot", "vIPI"])),
         "icms_base": _to_float(_xml_find_text(inf, ["total", "ICMSTot", "vBC"])),
@@ -342,6 +371,7 @@ def extract_nfe_structured(text: str) -> dict[str, Any]:
             raw = call_model(EXTRACTION_SYSTEM, [{"role": "user", "content": text[:30000]}])
             parsed = json.loads(_strip_json_fences(raw))
             if isinstance(parsed, dict):
+                parsed.pop("sefaz_protocol", None)
                 return parsed
         except (ProviderError, json.JSONDecodeError, ValueError) as exc:
             logger.warning("AI structured NF-e extraction failed, falling back to regex: %s", exc)
@@ -825,11 +855,15 @@ def validate_nfe_data(
     nf_label = f"NF {nfe.get('nf_number') or '(sem número)'}" + (f" Série {nfe.get('series')}" if nfe.get("series") else "")
     sta_name = (sta or {}).get("fantasia") or nfe.get("emitter_name") or partner_label
 
+    sefaz_protocol = nfe.get("sefaz_protocol")
     if decision == "LIBERAR":
+        next_step = ("A NF já foi emitida na SEFAZ, conforme o protocolo no XML."
+                     if sefaz_protocol and sefaz_protocol["environment"] == "production"
+                     else "A NF está liberada para emissão/coleta.")
         sta_message = (
             f"Olá {sta_name},\n\n"
             f"Conferimos a {nf_label} e os dados fiscais, logísticos e itens estão corretos. "
-            f"A NF está liberada para emissão/coleta.\n\nObrigado!"
+            f"{next_step}\n\nObrigado!"
         )
     else:
         bullet_lines = "\n".join(f"- {c['field']}: {c['message']} (encontrado: {c['found']} | esperado: {c['expected']})" for c in errors)
@@ -849,6 +883,7 @@ def validate_nfe_data(
             "series": nfe.get("series") or "",
             "issue_date": nfe.get("issue_date") or "",
             "access_key": _digits(nfe.get("access_key")),
+            "sefaz_protocol": sefaz_protocol,
             "emitter_name": nfe.get("emitter_name") or "",
             "emitter_cnpj": _fmt_cnpj(em_cnpj),
             "emitter_uf": uf,

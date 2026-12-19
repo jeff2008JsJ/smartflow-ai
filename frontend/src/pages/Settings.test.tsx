@@ -121,10 +121,12 @@ describe('Settings (invites & Stripe billing)', () => {
     const user = userEvent.setup()
     let config = { correction_guidelines: '', email_signature: '' }
     const saved: typeof config[] = []
+    const savedReplyTo: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (!String(input).endsWith('/company/modules')) return jsonResponse([])
       if (init?.method === 'PUT') {
         const { correction_guidelines, email_signature } = JSON.parse(String(init.body)).nfe_config
+        savedReplyTo.push(JSON.parse(String(init.body)).nfe_config.reply_to)
         config = { correction_guidelines, email_signature }
         saved.push(config)
       }
@@ -134,14 +136,17 @@ describe('Settings (invites & Stripe billing)', () => {
     render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Módulos" />)
     const guidelines = await screen.findByRole('textbox', { name: /orientações para correção/i })
     const signature = screen.getByRole('textbox', { name: /assinatura de e-mail/i })
+    const replyTo = screen.getByRole('textbox', { name: /e-mail para receber respostas/i })
     expect(guidelines).toHaveValue('')
     expect(signature).toHaveValue('')
     await user.type(guidelines, 'Envie o XML{Enter}Informe o pedido')
     await user.type(signature, 'Equipe Fiscal{Enter}Empresa Exemplo')
+    await user.type(replyTo, 'fiscal@example.com')
     const save = screen.getByRole('button', { name: /salvar regras da empresa/i })
     await user.click(save)
     expect(await screen.findByText('Regras do Validador NF-e salvas para esta empresa.')).toBeVisible()
     expect(saved).toEqual([{ correction_guidelines: 'Envie o XML\nInforme o pedido', email_signature: 'Equipe Fiscal\nEmpresa Exemplo' }])
+    expect(savedReplyTo).toEqual(['fiscal@example.com'])
     expect(guidelines).toHaveValue(saved[0].correction_guidelines)
     expect(signature).toHaveValue(saved[0].email_signature)
     await user.clear(guidelines)
