@@ -12,7 +12,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from app.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.ratelimit import login_limiter, reset_limiter  # noqa: E402
+from app.ratelimit import demo_limiter, login_limiter, reset_limiter  # noqa: E402
 
 PASSWORD = "senha-forte-123"
 
@@ -22,6 +22,7 @@ def client():
     Base.metadata.drop_all(bind=engine)
     login_limiter.reset()
     reset_limiter.reset()
+    demo_limiter.reset()
     with TestClient(app) as c:
         yield c
 

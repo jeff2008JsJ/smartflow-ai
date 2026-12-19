@@ -724,6 +724,129 @@ def test_email_inbox_webhook_imap_xml_ocr_xlsx_and_auto_nfe(client, tenants, own
     assert sdata["logs"][0]["nfe_results"][0]["decision"] == "LIBERAR"
 
 
+def test_demo_login_isolated_fictional_and_rate_limited(client, tenants):
+    a, _ = tenants
+    # Empresa A cria um processo privado
+    p_a = client.post("/api/v1/processes", headers=a, json={"title": "Processo confidencial Empresa A"})
+    assert p_a.status_code == 201
+
+    # Visitante entra no modo demonstração em 1 clique
+    r = client.post("/api/v1/auth/demo-login")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["user"]["is_demo"] is True
+    assert body["user"]["is_platform_admin"] is False
+    assert "Demo" in body["user"]["company_name"]
+    demo_h = {"Authorization": f"Bearer {body['access_token']}"}
+
+    # Demo não acessa Administração SaaS e não enxerga dados da Empresa A
+    assert client.get("/api/v1/platform/companies", headers=demo_h).status_code == 403
+    demo_procs = client.get("/api/v1/processes", headers=demo_h).json()
+    assert all("Empresa A" not in p["title"] for p in demo_procs)
+    assert len(demo_procs) >= 2
+
+    # Demo não pode trocar senha
+    cp = client.post("/api/v1/auth/change-password", headers=demo_h, json={"current_password": "x", "new_password": "nova-senha-1234"})
+    assert cp.status_code == 403
+
+    # Demo já vem com 2 XMLs fictícios prontos e módulo NF-e habilitado
+    docs = client.get("/api/v1/documents", headers=demo_h).json()
+    xml_docs = [d for d in docs if d["original_name"].endswith(".xml")]
+    assert len(xml_docs) == 2
+
+    # Validação em lote dos 2 XMLs fictícios: 1 Liberar + 1 Corrigir
+    batch = client.post(
+        "/api/v1/nfe/validate-batch",
+        headers=demo_h,
+        json={"nfe_document_ids": [d["id"] for d in xml_docs]},
+    )
+    assert batch.status_code == 200, batch.text
+    bdata = batch.json()
+    assert bdata["summary"]["total"] == 2
+    assert bdata["summary"]["approved"] == 1
+    assert bdata["summary"]["needs_correction"] == 1
+    assert bdata["summary"]["failed"] == 0
+
+    # Rate limit no endpoint demo-login (15 requisições na janela)
+    for _ in range(14):
+        assert client.post("/api/v1/auth/demo-login").status_code == 200
+    assert client.post("/api/v1/auth/demo-login").status_code == 429
+
+
+def test_nfe_batch_export_xlsx_csv_and_formula_injection_protection(client, tenants, owner):
+    import io
+    from openpyxl import load_workbook
+
+    a, b = tenants
+    comp_a = client.get("/api/v1/auth/me", headers=a).json()["company_id"]
+    en = client.put(
+        f"/api/v1/platform/companies/{comp_a}/modules",
+        headers=owner,
+        json={
+            "enabled_modules": {"nfe_validator": True},
+            "nfe_config": {
+                "recipient_cnpj": "11222333000181",
+                "allowed_ncms": ["84189900"],
+                "allowed_csts": ["0900"],
+                "ipi_rate": 15.0,
+                "icms_sp_rate": 18.0,
+                "require_fob": True,
+            },
+        },
+    )
+    assert en.status_code == 200, en.text
+
+    # XML com nome de emitente tentando formula injection (=CMD(...))
+    xml_ok = """<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe35261222333444000155550010000007771000007771" versao="4.00">
+<ide><nNF>777</nNF><serie>1</serie><dhEmi>2026-12-10T10:00:00-03:00</dhEmi><natOp>Venda de mercadoria</natOp></ide>
+<emit><CNPJ>22333444000181</CNPJ><xNome>=HYPERLINK("http://evil.example","Fornecedor")</xNome><enderEmit><UF>SP</UF></enderEmit></emit>
+<dest><CNPJ>11222333000181</CNPJ><xNome>Comprador Ficticio</xNome></dest>
+<det nItem="1"><prod><cProd>P1</cProd><xProd>Item</xProd><NCM>84189900</NCM><CFOP>5949</CFOP><qCom>1</qCom><vUnCom>1000.00</vUnCom><vProd>1000.00</vProd></prod><imposto><ICMS><ICMSSN900><orig>0</orig><CSOSN>900</CSOSN></ICMSSN900></ICMS></imposto></det>
+<total><ICMSTot><vBC>1000.00</vBC><vICMS>180.00</vICMS><vProd>1000.00</vProd><vIPI>150.00</vIPI><vNF>1150.00</vNF></ICMSTot></total>
+<transp><modFrete>1</modFrete><transporta><CNPJ>33444555000166</CNPJ><xNome>Transp</xNome></transporta><vol><qVol>1</qVol><pesoL>5.0</pesoL><pesoB>6.0</pesoB></vol></transp>
+</infNFe></NFe></nfeProc>"""
+
+    up_a = client.post("/api/v1/documents", headers=a, files={"file": ("nf_777.xml", xml_ok.encode("utf-8"), "application/xml")})
+    assert up_a.status_code == 201
+    doc_a_id = up_a.json()["id"]
+
+    # Empresa B sobe um documento para garantir isolamento no lote
+    up_b = client.post("/api/v1/documents", headers=b, files={"file": ("nf_b.xml", xml_ok.encode("utf-8"), "application/xml")})
+    assert up_b.status_code == 201
+    doc_b_id = up_b.json()["id"]
+
+    # Export CSV
+    csv_r = client.post(
+        "/api/v1/nfe/export-batch",
+        headers=a,
+        json={"nfe_document_ids": [doc_a_id, doc_b_id], "format": "csv"},
+    )
+    assert csv_r.status_code == 200, csv_r.text
+    assert "text/csv" in csv_r.headers["content-type"]
+    csv_text = csv_r.content.decode("utf-8-sig")
+    assert "'=HYPERLINK" in csv_text
+    assert "Liberar" in csv_text
+    assert "Documento não encontrado nesta empresa." in csv_text
+
+    # Export XLSX
+    xlsx_r = client.post(
+        "/api/v1/nfe/export-batch",
+        headers=a,
+        json={"nfe_document_ids": [doc_a_id], "format": "xlsx"},
+    )
+    assert xlsx_r.status_code == 200, xlsx_r.text
+    assert "spreadsheetml" in xlsx_r.headers["content-type"]
+    wb = load_workbook(io.BytesIO(xlsx_r.content))
+    assert "Resumo" in wb.sheetnames
+    assert "Notas Fiscais" in wb.sheetnames
+    ws = wb["Notas Fiscais"]
+    # Coluna F (index 6) é Fornecedor / Emitente — deve estar protegida contra formula injection
+    assert str(ws["F2"].value).startswith("'=HYPERLINK")
+    assert ws["B2"].value == "Liberar"
+
+
+
 
 
 

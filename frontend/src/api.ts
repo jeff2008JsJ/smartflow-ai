@@ -1,4 +1,4 @@
-export type User = { id: number; company_id: number; company_name: string; name: string; email: string; role: Role; is_platform_admin: boolean }
+export type User = { id: number; company_id: number; company_name: string; name: string; email: string; role: Role; is_platform_admin: boolean; is_demo?: boolean }
 export type Role = 'admin' | 'manager' | 'member'
 export type AuthResponse = { access_token: string; token_type: string; user: User }
 export type Branding = { brand_name: string; logo_url: string; primary_color: string; accent_color: string; company_name: string }
@@ -52,6 +52,14 @@ export async function upload<T = any>(path: string, file: File): Promise<T> {
 
 export async function download(path: string, filename: string): Promise<void> {
   const blob = await (await raw(path)).blob()
+  const url = URL.createObjectURL(blob)
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename })
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export async function downloadPost(path: string, json: unknown, filename: string): Promise<void> {
+  const blob = await (await raw(path, { method: 'POST', body: JSON.stringify(json) })).blob()
   const url = URL.createObjectURL(blob)
   const a = Object.assign(document.createElement('a'), { href: url, download: filename })
   a.click()

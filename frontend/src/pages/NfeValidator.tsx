@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
-import { CheckCircle2, Copy, FileCheck2, Upload, XCircle } from 'lucide-react'
-import { api, upload } from '../api'
+import { CheckCircle2, Copy, Download, FileCheck2, FileSpreadsheet, Layers, Upload, XCircle } from 'lucide-react'
+import { api, downloadPost, upload } from '../api'
 import { Alert, Badge, Loading, PageHead, useAsync } from '../ui'
 
 type Doc = { id: number; original_name: string; created_at: string }
@@ -19,6 +19,37 @@ type ValidationResult = {
   items_comparison: ItemRow[]
   sta_message: string
 }
+type BatchItem = {
+  document_id: number
+  document_name: string
+  decision: 'LIBERAR' | 'CORRIGIR_STA' | 'ERRO'
+  status_label: string
+  nf_number: string
+  series: string
+  issue_date: string
+  emitter_name: string
+  emitter_cnpj: string
+  emitter_uf: string
+  products_total: number | null
+  ipi_total: number | null
+  icms_total: number | null
+  invoice_total: number | null
+  errors_count: number
+  warnings_count: number
+  divergences: string[]
+  error_detail: string
+  result: ValidationResult | null
+}
+type BatchResult = {
+  summary: {
+    total: number
+    approved: number
+    needs_correction: number
+    failed: number
+    total_invoice_value: number
+  }
+  items: BatchItem[]
+}
 
 const fmtBrl = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }))
 const isPdfOrImg = (name: string) => /\.(pdf|xml|png|jpe?g|webp|bmp|tiff?)$/i.test(name)
@@ -27,16 +58,22 @@ const isWorkbook = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
 export default function NfeValidator() {
   const docs = useAsync<Doc[]>(() => api('/api/v1/documents'))
   const modCfg = useAsync<any>(() => api('/api/v1/company/modules'))
+  const [mode, setMode] = useState<'single' | 'batch'>('single')
   const [nfeDocId, setNfeDocId] = useState<number | ''>('')
+  const [selectedBatchIds, setSelectedBatchIds] = useState<number[]>([])
   const [wbDocId, setWbDocId] = useState<number | ''>('')
   const [monthsText, setMonthsText] = useState('')
   const [recipientCnpj, setRecipientCnpj] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [uploading, setUploading] = useState<'' | 'nfe' | 'wb'>('')
+  const [exporting, setExporting] = useState<'' | 'xlsx' | 'csv'>('')
+  const [uploading, setUploading] = useState<'' | 'nfe' | 'batch' | 'wb'>('')
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [result, setResult] = useState<ValidationResult | null>(null)
+  const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
+  const [expandedBatchId, setExpandedBatchId] = useState<number | null>(null)
   const nfeInput = useRef<HTMLInputElement>(null)
+  const batchInput = useRef<HTMLInputElement>(null)
   const wbInput = useRef<HTMLInputElement>(null)
 
   const nfeConfig = modCfg.data?.nfe_config ?? {}
@@ -47,6 +84,10 @@ export default function NfeValidator() {
   const customInstructions = nfeConfig.custom_instructions || ''
   const nfeDocs = (docs.data ?? []).filter(d => isPdfOrImg(d.original_name))
   const wbDocs = (docs.data ?? []).filter(d => isWorkbook(d.original_name))
+
+  function toggleBatchId(id: number) {
+    setSelectedBatchIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]))
+  }
 
   async function handleUpload(kind: 'nfe' | 'wb', files: FileList | null) {
     const file = files?.[0]
@@ -65,8 +106,36 @@ export default function NfeValidator() {
     }
   }
 
+  async function handleBatchUpload(files: FileList | null) {
+    if (!files?.length) return
+    setUploading('batch'); setError('')
+    const uploadedIds: number[] = []
+    try {
+      for (const file of Array.from(files)) {
+        const created = await upload<Doc>('/api/v1/documents', file)
+        uploadedIds.push(created.id)
+      }
+      await docs.reload()
+      setSelectedBatchIds(prev => Array.from(new Set([...prev, ...uploadedIds])))
+    } catch (err: any) { setError(err.message) }
+    finally {
+      setUploading('')
+      if (batchInput.current) batchInput.current.value = ''
+    }
+  }
+
+  function batchPayload() {
+    const months = monthsText.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
+    return {
+      nfe_document_ids: selectedBatchIds,
+      workbook_document_id: wbDocId ? Number(wbDocId) : null,
+      months: months.length ? months : null,
+      expected_recipient_cnpj: effectiveCnpj.trim() || null,
+    }
+  }
+
   async function runValidation() {
-    if (!nfeDocId) { setError('Selecione ou envie o PDF/imagem da NF-e.'); return }
+    if (!nfeDocId) { setError('Selecione ou envie o PDF/XML/imagem da NF-e.'); return }
     setBusy(true); setError(''); setResult(null); setCopied(false)
     try {
       const months = monthsText.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
@@ -84,101 +153,61 @@ export default function NfeValidator() {
     finally { setBusy(false) }
   }
 
-  async function copyStaMessage() {
-    if (!result?.sta_message) return
-    await navigator.clipboard.writeText(result.sta_message).catch(() => undefined)
+  async function runBatchValidation() {
+    if (!selectedBatchIds.length) { setError('Selecione ou envie ao menos uma NF-e para validar em lote.'); return }
+    setBusy(true); setError(''); setBatchResult(null); setExpandedBatchId(null); setCopied(false)
+    try {
+      const data = await api<BatchResult>('/api/v1/nfe/validate-batch', {
+        method: 'POST',
+        json: batchPayload(),
+      })
+      setBatchResult(data)
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+
+  async function exportBatch(format: 'xlsx' | 'csv') {
+    if (!selectedBatchIds.length) return
+    setExporting(format); setError('')
+    try {
+      await downloadPost(
+        '/api/v1/nfe/export-batch',
+        { ...batchPayload(), format },
+        format === 'xlsx' ? 'validacao-nfe-lote.xlsx' : 'validacao-nfe-lote.csv',
+      )
+    } catch (err: any) { setError(err.message) }
+    finally { setExporting('') }
+  }
+
+  async function copyStaMessage(text?: string) {
+    const msg = text ?? result?.sta_message
+    if (!msg) return
+    await navigator.clipboard.writeText(msg).catch(() => undefined)
     setCopied(true)
     setTimeout(() => setCopied(false), 2500)
   }
 
-  return <section className="work-page wide">
-    <PageHead
-      title={validatorTitle}
-      subtitle="Lê PDFs/imagens de NF-e (com OCR) e aplica as regras fiscais configuradas para a sua empresa em Configurações > Módulos."
-    >
-      <Badge tone="info">{nfeConfig.use_rptg_workbook ? 'Confronto com planilha ativo' : 'Validação fiscal da empresa'}</Badge>
-    </PageHead>
-
-    {customInstructions && (
-      <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 14, padding: '12px 16px' }}>
-        <strong style={{ fontSize: 13 }}>Orientações da empresa:</strong>{' '}
-        <span className="muted" style={{ fontSize: 13 }}>{customInstructions}</span>
-      </div>
-    )}
-
-    <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
-      <div className="form-row">
-        <div>
-          <label className="field-label">PDF, XML ou imagem da NF-e</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <select className="settings-input" style={{ flex: 1, marginBottom: 0 }} value={nfeDocId} onChange={e => setNfeDocId(e.target.value ? Number(e.target.value) : '')}>
-              <option value="">Selecione um PDF, XML ou imagem enviado...</option>
-              {nfeDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
-            </select>
-            <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => nfeInput.current?.click()}>
-              <Upload size={15} /> {uploading === 'nfe' ? 'Lendo...' : 'Enviar NF'}
-            </button>
-            <input ref={nfeInput} type="file" hidden accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={e => handleUpload('nfe', e.target.files)} />
-          </div>
-        </div>
-
-        <div>
-          <label className="field-label">{workbookLabel} (.xlsm / .xlsx) — opcional</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <select className="settings-input" style={{ flex: 1, marginBottom: 0 }} value={wbDocId} onChange={e => setWbDocId(e.target.value ? Number(e.target.value) : '')}>
-              <option value="">Sem planilha (validar apenas regras da NF)</option>
-              {wbDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
-            </select>
-            <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => wbInput.current?.click()}>
-              <Upload size={15} /> {uploading === 'wb' ? 'Enviando...' : 'Enviar planilha'}
-            </button>
-            <input ref={wbInput} type="file" hidden accept=".xlsx,.xlsm" onChange={e => handleUpload('wb', e.target.files)} />
-          </div>
-        </div>
-      </div>
-
-      <div className="form-row" style={{ marginTop: 12 }}>
-        <div>
-          <label className="field-label">Meses do período (opcional — auto-detectado da NF)</label>
-          <input className="settings-input" placeholder="Ex: 2026-10, 2026-11 (deixe vazio para detectar automático)" value={monthsText} onChange={e => setMonthsText(e.target.value)} />
-        </div>
-        <div>
-          <label className="field-label">CNPJ do destinatário esperado (opcional — usa o configurado na empresa)</label>
-          <input className="settings-input" placeholder="Vazio = valida qualquer CNPJ válido" value={effectiveCnpj} onChange={e => setRecipientCnpj(e.target.value)} />
-        </div>
-      </div>
-
-      <div style={{ marginTop: 14, display: 'flex', gap: 10, alignItems: 'center' }}>
-        <button type="button" className="primary-action" disabled={busy || !nfeDocId} onClick={runValidation}>
-          <FileCheck2 size={16} /> {busy ? 'Validando NF-e...' : 'Validar NF-e'}
-        </button>
-        {busy && <span className="muted">Extraindo dados fiscais e confrontando com a planilha...</span>}
-      </div>
-    </div>
-
-    <Alert>{error || docs.error}</Alert>
-    {docs.loading && !docs.data && <Loading />}
-
-    {result && <>
-      <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16, borderLeft: `5px solid ${result.decision === 'LIBERAR' ? '#2e9e6f' : '#d55b5b'}` }}>
+  function renderSingleDetails(res: ValidationResult) {
+    return <>
+      <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16, borderLeft: `5px solid ${res.decision === 'LIBERAR' ? '#2e9e6f' : '#d55b5b'}` }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {result.decision === 'LIBERAR' ? <CheckCircle2 size={26} color="#2e9e6f" /> : <XCircle size={26} color="#d55b5b" />}
+            {res.decision === 'LIBERAR' ? <CheckCircle2 size={26} color="#2e9e6f" /> : <XCircle size={26} color="#d55b5b" />}
             <div>
               <strong style={{ fontSize: 18 }}>
-                {result.decision === 'LIBERAR' ? 'LIBERAR NF — Todos os critérios validados' : `INFORMAR AO ${partnerLabel.toUpperCase()} PARA ARRUMAR (${result.errors_count} divergência(s))`}
+                {res.decision === 'LIBERAR' ? 'LIBERAR NF — Todos os critérios validados' : `INFORMAR AO ${partnerLabel.toUpperCase()} PARA ARRUMAR (${res.errors_count} divergência(s))`}
               </strong>
               <div className="muted" style={{ fontSize: 13 }}>
-                NF {result.summary.nf_number || '—'} · Emitente: {result.summary.sta_name || result.summary.emitter_name || '—'} ({result.summary.emitter_cnpj}) {result.summary.sta_code ? `· Cód. ${partnerLabel} ${result.summary.sta_code}` : ''} {result.summary.emitter_uf ? `· ${result.summary.emitter_uf}` : ''}
-                {result.summary.months_checked?.length ? ` · Período: ${result.summary.months_checked.join(', ')}` : ''}
+                NF {res.summary.nf_number || '—'} · Emitente: {res.summary.sta_name || res.summary.emitter_name || '—'} ({res.summary.emitter_cnpj}) {res.summary.sta_code ? `· Cód. ${partnerLabel} ${res.summary.sta_code}` : ''} {res.summary.emitter_uf ? `· ${res.summary.emitter_uf}` : ''}
+                {res.summary.months_checked?.length ? ` · Período: ${res.summary.months_checked.join(', ')}` : ''}
               </div>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
-            <span><strong>Produtos:</strong> {fmtBrl(result.summary.products_total)}</span>
-            <span><strong>IPI:</strong> {fmtBrl(result.summary.ipi_total)}</span>
-            <span><strong>ICMS:</strong> {fmtBrl(result.summary.icms_total)}</span>
-            <span><strong>Total NF:</strong> {fmtBrl(result.summary.invoice_total)}</span>
+            <span><strong>Produtos:</strong> {fmtBrl(res.summary.products_total)}</span>
+            <span><strong>IPI:</strong> {fmtBrl(res.summary.ipi_total)}</span>
+            <span><strong>ICMS:</strong> {fmtBrl(res.summary.icms_total)}</span>
+            <span><strong>Total NF:</strong> {fmtBrl(res.summary.invoice_total)}</span>
           </div>
         </div>
       </div>
@@ -187,7 +216,7 @@ export default function NfeValidator() {
         <table>
           <thead><tr><th>Verificação</th><th>Status</th><th>Encontrado na NF</th><th>Esperado</th><th>Detalhe</th></tr></thead>
           <tbody>
-            {result.checks.map((c, idx) => <tr key={idx}>
+            {res.checks.map((c, idx) => <tr key={idx}>
               <td><strong>{c.field}</strong></td>
               <td><Badge tone={c.status === 'ok' ? 'success' : c.status === 'warning' ? 'warning' : 'danger'}>{c.status === 'ok' ? 'OK' : c.status === 'warning' ? 'Aviso' : 'Erro'}</Badge></td>
               <td>{c.found}</td>
@@ -198,11 +227,11 @@ export default function NfeValidator() {
         </table>
       </div>
 
-      {result.items_comparison.length > 0 && <div className="table-card" style={{ marginBottom: 16 }}>
+      {res.items_comparison.length > 0 && <div className="table-card" style={{ marginBottom: 16 }}>
         <table>
           <thead><tr><th>Código</th><th>Descrição</th><th>Qtd NF</th><th>Qtd Planilha</th><th>Vlr Unit.</th><th>Total NF</th><th>Total Planilha</th><th>NCM</th><th>CST</th><th>CFOP</th><th>Status</th></tr></thead>
           <tbody>
-            {result.items_comparison.map((it, idx) => <tr key={idx}>
+            {res.items_comparison.map((it, idx) => <tr key={idx}>
               <td><strong>{it.code}</strong></td>
               <td>{it.description}</td>
               <td>{it.nf_qty}</td>
@@ -221,11 +250,228 @@ export default function NfeValidator() {
 
       <div className="settings-card" style={{ maxWidth: 'none' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <strong>{result.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
-          <button type="button" className="secondary-action" onClick={copyStaMessage}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
+          <strong>{res.decision === 'LIBERAR' ? `Mensagem de liberação para o ${partnerLabel}` : `Mensagem de correção para enviar ao ${partnerLabel}`}</strong>
+          <button type="button" className="secondary-action" onClick={() => copyStaMessage(res.sta_message)}><Copy size={14} /> {copied ? 'Copiado!' : 'Copiar mensagem'}</button>
         </div>
-        <pre className="doc-preview" style={{ margin: 0 }}>{result.sta_message}</pre>
+        <pre className="doc-preview" style={{ margin: 0 }}>{res.sta_message}</pre>
       </div>
+    </>
+  }
+
+  const expandedItem = batchResult?.items.find(it => it.document_id === expandedBatchId && it.result)
+
+  return <section className="work-page wide">
+    <PageHead
+      title={validatorTitle}
+      subtitle="Lê PDFs, XMLs da SEFAZ e imagens de NF-e (com OCR), valida individualmente ou em lote e exporta relatórios em Excel/CSV."
+    >
+      <Badge tone="info">{nfeConfig.use_rptg_workbook ? 'Confronto com planilha ativo' : 'Validação fiscal da empresa'}</Badge>
+    </PageHead>
+
+    {customInstructions && (
+      <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 14, padding: '12px 16px' }}>
+        <strong style={{ fontSize: 13 }}>Orientações da empresa:</strong>{' '}
+        <span className="muted" style={{ fontSize: 13 }}>{customInstructions}</span>
+      </div>
+    )}
+
+    <div className="tabs" role="tablist" aria-label="Modo de validação de NF-e">
+      <button type="button" role="tab" aria-selected={mode === 'single'} className={`tab ${mode === 'single' ? 'active' : ''}`} onClick={() => { setMode('single'); setError('') }}>
+        Validação individual
+      </button>
+      <button type="button" role="tab" aria-selected={mode === 'batch'} className={`tab ${mode === 'batch' ? 'active' : ''}`} onClick={() => { setMode('batch'); setError('') }}>
+        Validação em lote (Excel / CSV)
+      </button>
+    </div>
+
+    <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+      {mode === 'single' ? (
+        <div className="form-row">
+          <div>
+            <label className="field-label">PDF, XML ou imagem da NF-e</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select className="settings-input" style={{ flex: 1, marginBottom: 0 }} value={nfeDocId} onChange={e => setNfeDocId(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">Selecione um PDF, XML ou imagem enviado...</option>
+                {nfeDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
+              </select>
+              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => nfeInput.current?.click()}>
+                <Upload size={15} /> {uploading === 'nfe' ? 'Lendo...' : 'Enviar NF'}
+              </button>
+              <input ref={nfeInput} type="file" hidden accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={e => handleUpload('nfe', e.target.files)} />
+            </div>
+          </div>
+
+          <div>
+            <label className="field-label">{workbookLabel} (.xlsm / .xlsx) — opcional</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select className="settings-input" style={{ flex: 1, marginBottom: 0 }} value={wbDocId} onChange={e => setWbDocId(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">Sem planilha (validar apenas regras da NF)</option>
+                {wbDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
+              </select>
+              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => wbInput.current?.click()}>
+                <Upload size={15} /> {uploading === 'wb' ? 'Enviando...' : 'Enviar planilha'}
+              </button>
+              <input ref={wbInput} type="file" hidden accept=".xlsx,.xlsm" onChange={e => handleUpload('wb', e.target.files)} />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+            <div>
+              <label className="field-label" style={{ marginBottom: 2 }}>Selecione múltiplas NF-es (PDF, XML da SEFAZ ou imagem)</label>
+              <span className="muted" style={{ fontSize: 12 }}>{selectedBatchIds.length} nota(s) selecionada(s) para o lote</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => batchInput.current?.click()}>
+                <Upload size={15} /> {uploading === 'batch' ? 'Enviando notas...' : 'Enviar múltiplas NFs'}
+              </button>
+              <input ref={batchInput} type="file" multiple hidden accept=".pdf,.xml,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={e => handleBatchUpload(e.target.files)} />
+              <button type="button" className="secondary-action" disabled={!nfeDocs.length} onClick={() => setSelectedBatchIds(nfeDocs.map(d => d.id))}>
+                Selecionar todas ({nfeDocs.length})
+              </button>
+              {selectedBatchIds.length > 0 && (
+                <button type="button" className="secondary-action" onClick={() => setSelectedBatchIds([])}>
+                  Limpar seleção
+                </button>
+              )}
+            </div>
+          </div>
+
+          {nfeDocs.length > 0 ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8, maxHeight: 200, overflowY: 'auto', padding: 10, borderRadius: 10, border: '1px solid #dfe6ee', marginBottom: 12 }}>
+              {nfeDocs.map(d => {
+                const checked = selectedBatchIds.includes(d.id)
+                return (
+                  <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '6px 8px', borderRadius: 8, background: checked ? 'rgba(40, 124, 135, 0.12)' : 'transparent' }}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleBatchId(d.id)} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.original_name}>{d.original_name}</span>
+                  </label>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="muted" style={{ fontSize: 12, marginBottom: 12 }}>Nenhuma NF-e enviada ainda. Clique em "Enviar múltiplas NFs" para começar.</div>
+          )}
+
+          <div>
+            <label className="field-label">{workbookLabel} (.xlsm / .xlsx) — opcional</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select className="settings-input" style={{ flex: 1, marginBottom: 0 }} value={wbDocId} onChange={e => setWbDocId(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">Sem planilha (validar apenas regras da NF)</option>
+                {wbDocs.map(d => <option key={d.id} value={d.id}>{d.original_name}</option>)}
+              </select>
+              <button type="button" className="secondary-action" disabled={!!uploading} onClick={() => wbInput.current?.click()}>
+                <Upload size={15} /> {uploading === 'wb' ? 'Enviando...' : 'Enviar planilha'}
+              </button>
+              <input ref={wbInput} type="file" hidden accept=".xlsx,.xlsm" onChange={e => handleUpload('wb', e.target.files)} />
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="form-row" style={{ marginTop: 12 }}>
+        <div>
+          <label className="field-label">Meses do período (opcional — auto-detectado da NF)</label>
+          <input className="settings-input" placeholder="Ex: 2026-10, 2026-11 (deixe vazio para detectar automático)" value={monthsText} onChange={e => setMonthsText(e.target.value)} />
+        </div>
+        <div>
+          <label className="field-label">CNPJ do destinatário esperado (opcional — usa o configurado na empresa)</label>
+          <input className="settings-input" placeholder="Vazio = valida qualquer CNPJ válido" value={effectiveCnpj} onChange={e => setRecipientCnpj(e.target.value)} />
+        </div>
+      </div>
+
+      <div style={{ marginTop: 14, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        {mode === 'single' ? (
+          <button type="button" className="primary-action" disabled={busy || !nfeDocId} onClick={runValidation}>
+            <FileCheck2 size={16} /> {busy ? 'Validando NF-e...' : 'Validar NF-e'}
+          </button>
+        ) : (
+          <button type="button" className="primary-action" disabled={busy || !selectedBatchIds.length} onClick={runBatchValidation}>
+            <Layers size={16} /> {busy ? 'Validando lote...' : `Validar lote (${selectedBatchIds.length})`}
+          </button>
+        )}
+        {busy && <span className="muted">Extraindo dados fiscais e aplicando as regras da empresa...</span>}
+      </div>
+    </div>
+
+    <Alert>{error || docs.error}</Alert>
+    {docs.loading && !docs.data && <Loading />}
+
+    {mode === 'single' && result && renderSingleDetails(result)}
+
+    {mode === 'batch' && batchResult && <>
+      <div className="settings-card" style={{ maxWidth: 'none', marginBottom: 16 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 13 }}>
+            <span><strong>Total:</strong> {batchResult.summary.total}</span>
+            <span style={{ color: '#2e9e6f' }}><strong>Liberar:</strong> {batchResult.summary.approved}</span>
+            <span style={{ color: '#d55b5b' }}><strong>Corrigir:</strong> {batchResult.summary.needs_correction}</span>
+            {batchResult.summary.failed > 0 && <span style={{ color: '#b06a0b' }}><strong>Erros de leitura:</strong> {batchResult.summary.failed}</span>}
+            <span><strong>Valor consolidado:</strong> {fmtBrl(batchResult.summary.total_invoice_value)}</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="primary-action" disabled={!!exporting} onClick={() => exportBatch('xlsx')}>
+              <FileSpreadsheet size={15} /> {exporting === 'xlsx' ? 'Gerando Excel...' : 'Exportar Excel (.xlsx)'}
+            </button>
+            <button type="button" className="secondary-action" disabled={!!exporting} onClick={() => exportBatch('csv')}>
+              <Download size={15} /> {exporting === 'csv' ? 'Gerando CSV...' : 'Exportar CSV'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="table-card" style={{ marginBottom: 16 }}>
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>NF</th>
+              <th>Arquivo</th>
+              <th>Fornecedor / Emitente</th>
+              <th>Valor Total</th>
+              <th>Divergências</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {batchResult.items.map(it => (
+              <tr key={it.document_id}>
+                <td>
+                  <Badge tone={it.decision === 'LIBERAR' ? 'success' : it.decision === 'ERRO' ? 'warning' : 'danger'}>
+                    {it.status_label}
+                  </Badge>
+                </td>
+                <td><strong>{it.nf_number || '—'}</strong></td>
+                <td>{it.document_name}</td>
+                <td>{it.emitter_name || '—'}{it.emitter_cnpj ? <span className="muted block">{it.emitter_cnpj}</span> : null}</td>
+                <td>{fmtBrl(it.invoice_total)}</td>
+                <td>
+                  {it.divergences.length === 0 ? (
+                    <span className="muted">Nenhuma</span>
+                  ) : (
+                    <span>{it.divergences.slice(0, 2).join(' · ')}{it.divergences.length > 2 ? ` (+${it.divergences.length - 2})` : ''}</span>
+                  )}
+                </td>
+                <td className="row-actions">
+                  {it.result && (
+                    <button type="button" className="secondary-action" onClick={() => setExpandedBatchId(expandedBatchId === it.document_id ? null : it.document_id)}>
+                      {expandedBatchId === it.document_id ? 'Ocultar' : 'Detalhes'}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {expandedItem?.result && (
+        <div style={{ marginTop: 8 }}>
+          <h3 className="sub-title">Detalhes — {expandedItem.document_name}</h3>
+          {renderSingleDetails(expandedItem.result)}
+        </div>
+      )}
     </>}
   </section>
 }

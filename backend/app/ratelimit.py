@@ -48,3 +48,4 @@ class FailureLimiter:
 
 login_limiter = FailureLimiter()
 reset_limiter = FailureLimiter()
+demo_limiter = FailureLimiter(max_failures=15, window_seconds=900)

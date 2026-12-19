@@ -25,6 +25,7 @@ class UserView(BaseModel):
     email: str
     role: str
     is_platform_admin: bool = False
+    is_demo: bool = False
 
 
 class TokenResponse(BaseModel):

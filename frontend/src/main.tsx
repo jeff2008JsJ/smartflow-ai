@@ -13,6 +13,7 @@ import Reports from './pages/Reports'
 import Settings from './pages/Settings'
 import Platform from './pages/Platform'
 import Help from './pages/Help'
+import Landing from './pages/Landing'
 import CookieConsent from './components/CookieConsent'
 import LegalModal, { LegalDocKind } from './components/LegalDocs'
 import { MODULE_GUIDES } from './guide'
@@ -55,12 +56,19 @@ function useSubmit(onDone: (data: AuthResponse) => void) {
   return { loading, error, run }
 }
 
-function Login({ onLogin, needsSetup, onOpenCookies, onOpenLegal, themeSwitch }: { onLogin: (d: AuthResponse) => void; needsSetup: boolean; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
+function Login({ onLogin, needsSetup, onBackToLanding, onOpenCookies, onOpenLegal, themeSwitch }: { onLogin: (d: AuthResponse) => void; needsSetup: boolean; onBackToLanding?: () => void; onOpenCookies?: () => void; onOpenLegal?: (kind: LegalDocKind) => void; themeSwitch?: ReactNode }) {
   const [mode, setMode] = useState<'login' | 'setup' | 'forgot'>(needsSetup ? 'setup' : 'login')
   useEffect(() => { if (needsSetup) setMode('setup') }, [needsSetup])
   const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [name, setName] = useState(''); const [company, setCompany] = useState('')
   const [forgotMsg, setForgotMsg] = useState(''); const [forgotErr, setForgotErr] = useState(''); const [forgotLoading, setForgotLoading] = useState(false)
+  const [demoLoading, setDemoLoading] = useState(false); const [demoErr, setDemoErr] = useState('')
   const { loading, error, run } = useSubmit(onLogin)
+  async function startDemo() {
+    setDemoLoading(true); setDemoErr('')
+    try { onLogin(await api<AuthResponse>('/api/v1/auth/demo-login', { method: 'POST' })) }
+    catch (err: any) { setDemoErr(err.message) }
+    finally { setDemoLoading(false) }
+  }
   const submit = async (e: FormEvent) => {
     if (mode === 'forgot') {
       e.preventDefault(); setForgotErr(''); setForgotMsg(''); setForgotLoading(true)
@@ -85,11 +93,16 @@ function Login({ onLogin, needsSetup, onOpenCookies, onOpenLegal, themeSwitch }:
       <label className="field-label">Seu nome</label><div className="input-wrap"><UserIcon size={18} /><input value={name} onChange={e => setName(e.target.value)} placeholder="Nome completo" minLength={2} required /></div></>}
     <label className="field-label" htmlFor="email">E-mail</label><div className="input-wrap"><Mail size={18} /><input id="email" type="email" autoComplete="username" placeholder="nome@empresa.com" value={email} onChange={e => setEmail(e.target.value)} required /></div>
     {mode !== 'forgot' && <><label className="field-label">Senha{mode === 'setup' && ' (mínimo 10 caracteres)'}</label><PasswordInput value={password} onChange={setPassword} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={mode === 'setup' ? 10 : undefined} /></>}
-    {(error || forgotErr) && <div className="error-message" role="alert">{error || forgotErr}</div>}
+    {(error || forgotErr || demoErr) && <div className="error-message" role="alert">{error || forgotErr || demoErr}</div>}
     {forgotMsg && <div className="notice-message" role="status">{forgotMsg}</div>}
-    <button className="login-submit" disabled={loading || forgotLoading}>{(loading || forgotLoading) ? 'Aguarde...' : mode === 'login' ? 'Entrar na plataforma' : mode === 'setup' ? 'Criar e entrar' : 'Enviar link de recuperação'} <ArrowRight size={17} /></button>
+    <button className="login-submit" disabled={loading || forgotLoading || demoLoading}>{(loading || forgotLoading) ? 'Aguarde...' : mode === 'login' ? 'Entrar na plataforma' : mode === 'setup' ? 'Criar e entrar' : 'Enviar link de recuperação'} <ArrowRight size={17} /></button>
+    {!needsSetup && mode === 'login' && (
+      <button type="button" className="secondary-action" style={{ width: '100%', justifyContent: 'center', marginTop: 10 }} disabled={demoLoading} onClick={startDemo}>
+        {demoLoading ? 'Abrindo demonstração...' : 'Testar demonstração em 1 clique'}
+      </button>
+    )}
     <div className="login-security"><LockKeyhole size={14} /> Conexão autenticada e protegida</div>
-    {mode === 'login' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => { setMode('forgot'); setForgotMsg(''); setForgotErr('') }}>Esqueci minha senha</button></p>}
+    {mode === 'login' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => { setMode('forgot'); setForgotMsg(''); setForgotErr('') }}>Esqueci minha senha</button>{onBackToLanding && <> · <button type="button" className="footer-logout" onClick={onBackToLanding}>Voltar à página inicial</button></>}</p>}
     {mode === 'forgot' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => setMode('login')}>Voltar para o login</button></p>}
     {needsSetup && mode !== 'forgot' && <p className="login-note"><button type="button" className="footer-logout" onClick={() => setMode(mode === 'login' ? 'setup' : 'login')}>{mode === 'login' ? 'Primeiro acesso? Configurar plataforma' : 'Já tenho conta'}</button></p>}
     <p className="login-note">
@@ -193,6 +206,12 @@ function Dashboard({ user, onLogout, onOpenCookies, onOpenLegal, themeSwitch }: 
         <div className="search"><Search size={16} /><input placeholder="Buscar módulos..." value={query} onChange={e => setQuery(e.target.value)} aria-label="Buscar módulos" />
         {matches.length > 0 && <div className="search-results">{matches.map(m => <button key={m} onClick={() => open(m)}>{m}</button>)}</div>}</div>
         <div className="avatar small">{initials}</div></div></header>
+      {user.is_demo && (
+        <div className="demo-banner" role="status">
+          <span><strong>Modo demonstração:</strong> ambiente isolado com dados 100% fictícios — nenhuma alteração afeta empresas reais.</span>
+          <button type="button" className="secondary-action" onClick={onLogout}>Sair da demonstração</button>
+        </div>
+      )}
       {content()}
       <footer>{user.company_name} <span>•</span> Ambiente empresarial <span>•</span> <button type="button" className="footer-logout" onClick={() => open('Central de ajuda')}>Guia completo</button> <span>•</span> <button type="button" className="footer-logout" onClick={() => onOpenLegal('terms')}>Termos de Uso</button> <span>•</span> <button type="button" className="footer-logout" onClick={() => onOpenLegal('privacy')}>Privacidade (LGPD)</button> <span>•</span> <button type="button" className="footer-logout" onClick={onOpenCookies}>Preferências de cookies</button> <span>•</span> <button className="footer-logout" onClick={onLogout}>Encerrar sessão</button></footer></main>
     {showGuide && (
@@ -224,6 +243,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checking, setChecking] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
+  const [showLogin, setShowLogin] = useState(false)
   const [cookieModal, setCookieModal] = useState(false)
   const [legalDoc, setLegalDoc] = useState<LegalDocKind | null>(null)
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode())
@@ -260,7 +280,8 @@ export function App() {
   if (user) return <><Dashboard user={user} onLogout={logout} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
   if (resetToken) return <><ResetPassword resetToken={resetToken} done={() => { setResetToken(null); history.replaceState(null, '', location.pathname) }} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
   if (invite) return <><AcceptInvite inviteToken={invite} onLogin={login} cancel={() => { setInvite(null); history.replaceState(null, '', location.pathname) }} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
-  return <><Login onLogin={login} needsSetup={needsSetup} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+  if (!needsSetup && !showLogin) return <><Landing onEnterLogin={() => setShowLogin(true)} onDemoLogin={login} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
+  return <><Login onLogin={login} needsSetup={needsSetup} onBackToLanding={needsSetup ? undefined : () => setShowLogin(false)} onOpenCookies={() => setCookieModal(true)} onOpenLegal={setLegalDoc} themeSwitch={themeSwitch} />{cookies}{legal}</>
 }
 
 const rootEl = document.getElementById('root')

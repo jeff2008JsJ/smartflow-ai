@@ -6,11 +6,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
+from app.demo import ensure_demo_workspace, is_demo_user
 from app.deps import audit, authenticated_user, current_user, is_platform_admin
 from app.mailer import send_password_reset_email
 from app.models import Company, Invitation, PasswordResetToken, PlatformAdmin, Subscription, User, utcnow
 from app.plans import enforce_limit
-from app.ratelimit import login_limiter, reset_limiter
+from app.ratelimit import demo_limiter, login_limiter, reset_limiter
 from app.schemas import (CompanyRegistration, ForgotPasswordRequest, InviteAccept, LoginRequest,
                          PasswordChange, ResetPasswordRequest, TokenResponse, UserView)
 from app.security import create_access_token, hash_password, verify_password
@@ -19,8 +20,10 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Autenticação"])
 
 
 def user_view(db: Session, user: User) -> UserView:
+    demo = is_demo_user(user)
     return UserView(id=user.id, company_id=user.company_id, company_name=user.company.name, name=user.name,
-                    email=user.email, role=user.role, is_platform_admin=is_platform_admin(db, user))
+                    email=user.email, role=user.role, is_platform_admin=(False if demo else is_platform_admin(db, user)),
+                    is_demo=demo)
 
 
 def token_response(db: Session, user: User) -> TokenResponse:
@@ -64,6 +67,20 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     return token_response(db, user)
 
 
+@router.post("/demo-login", response_model=TokenResponse)
+def demo_login(request: Request, db: Session = Depends(get_db)):
+    if not db.scalar(select(func.count()).select_from(Company)):
+        raise HTTPException(status_code=403, detail="A plataforma ainda não foi inicializada.")
+    key = f"demo:{request.client.host if request.client else '-'}"
+    if demo_limiter.blocked(key):
+        raise HTTPException(status_code=429, detail="Muitas sessões de demonstração. Aguarde alguns minutos e tente novamente.")
+    demo_limiter.fail(key)
+    user = ensure_demo_workspace(db)
+    audit(db, user, "demo.login")
+    db.commit()
+    return token_response(db, user)
+
+
 @router.get("/me", response_model=UserView)
 def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return user_view(db, user)
@@ -71,13 +88,16 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 @router.post("/logout", status_code=204)
 def logout(user: User = Depends(authenticated_user), db: Session = Depends(get_db)):
-    user.token_version += 1
+    if not is_demo_user(user):
+        user.token_version += 1
     audit(db, user, "user.logout")
     db.commit()
 
 
 @router.post("/change-password", response_model=TokenResponse)
 def change_password(payload: PasswordChange, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if is_demo_user(user):
+        raise HTTPException(status_code=403, detail="Alteração de senha desabilitada no modo demonstração.")
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Senha atual incorreta.")
     user.password_hash = hash_password(payload.new_password)
@@ -96,7 +116,7 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
         raise HTTPException(status_code=429, detail="Muitas solicitações. Aguarde 15 minutos e tente novamente.")
     reset_limiter.fail(key)
     user = db.scalar(select(User).where(User.email == email))
-    if user and settings.smtp_configured:
+    if user and not is_demo_user(user) and settings.smtp_configured:
         raw_token = secrets.token_urlsafe(32)
         db.add(PasswordResetToken(
             user_id=user.id,

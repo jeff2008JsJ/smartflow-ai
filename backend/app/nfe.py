@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import logging
@@ -5,10 +6,11 @@ import re
 import unicodedata
 from collections import defaultdict
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.assistant import ProviderError, call_model
@@ -97,6 +99,19 @@ class ValidateNfeRequest(BaseModel):
     expected_recipient_cnpj: str | None = None
     expected_ncm: str | None = None
     allowed_csts: list[str] | None = None
+
+
+class ValidateNfeBatchRequest(BaseModel):
+    nfe_document_ids: list[int] = Field(min_length=1, max_length=100)
+    workbook_document_id: int | None = None
+    months: list[str] | None = None
+    expected_recipient_cnpj: str | None = None
+    expected_ncm: str | None = None
+    allowed_csts: list[str] | None = None
+
+
+class ExportNfeBatchRequest(ValidateNfeBatchRequest):
+    format: Literal["xlsx", "csv"] = "xlsx"
 
 
 def _digits(value: Any) -> str:
@@ -867,3 +882,287 @@ def validate_nfe(payload: ValidateNfeRequest, user: User = Depends(current_user)
     audit(db, user, "nfe.validated", f"{nfe_doc.original_name} -> {result['decision']}")
     db.commit()
     return result
+
+
+def _spreadsheet_safe(value: Any) -> Any:
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _run_batch_validation(payload: ValidateNfeBatchRequest, user: User, db: Session) -> dict[str, Any]:
+    cfg = get_company_config(db, user.company_id)
+    if not cfg["enabled_modules"].get("nfe_validator"):
+        raise HTTPException(
+            status_code=403,
+            detail="O módulo Validador NF-e não está ativado para esta empresa. Solicite a ativação na Administração SaaS.",
+        )
+
+    wb_bytes: bytes | None = None
+    if payload.workbook_document_id:
+        wb_doc = db.get(Document, payload.workbook_document_id)
+        if not wb_doc or wb_doc.company_id != user.company_id:
+            raise HTTPException(status_code=404, detail="Planilha de referência não encontrada.")
+        wb_path = company_dir(wb_doc.company_id, "documents") / wb_doc.stored_name
+        if not wb_path.is_file():
+            raise HTTPException(status_code=410, detail="Arquivo da planilha não está mais disponível no armazenamento.")
+        if wb_path.suffix.lower() not in (".xlsx", ".xlsm"):
+            raise HTTPException(status_code=400, detail="A planilha de referência deve ser .xlsx ou .xlsm.")
+        wb_bytes = wb_path.read_bytes()
+
+    allowed_csts = {_digits(c) for c in payload.allowed_csts if _digits(c)} if payload.allowed_csts is not None else None
+    seen_ids: set[int] = set()
+    doc_ids: list[int] = []
+    for doc_id in payload.nfe_document_ids:
+        if doc_id not in seen_ids:
+            seen_ids.add(doc_id)
+            doc_ids.append(doc_id)
+
+    items: list[dict[str, Any]] = []
+    approved = 0
+    needs_correction = 0
+    failed = 0
+    total_invoice_value = 0.0
+
+    for doc_id in doc_ids:
+        nfe_doc = db.get(Document, doc_id)
+        if not nfe_doc or nfe_doc.company_id != user.company_id:
+            failed += 1
+            items.append({
+                "document_id": doc_id,
+                "document_name": f"Documento #{doc_id}",
+                "decision": "ERRO",
+                "status_label": "Erro",
+                "nf_number": "",
+                "series": "",
+                "issue_date": "",
+                "emitter_name": "",
+                "emitter_cnpj": "",
+                "emitter_uf": "",
+                "products_total": None,
+                "ipi_total": None,
+                "icms_total": None,
+                "invoice_total": None,
+                "errors_count": 1,
+                "warnings_count": 0,
+                "divergences": ["Documento não encontrado nesta empresa."],
+                "error_detail": "Documento não encontrado nesta empresa.",
+                "result": None,
+            })
+            continue
+
+        try:
+            nfe_data = extract_nfe_structured(nfe_doc.extracted_text)
+            workbook_ref = None
+            if wb_bytes is not None:
+                months = [m.strip() for m in (payload.months or []) if m.strip()]
+                if not months:
+                    months = _detect_months_from_text(str(nfe_data.get("complementary_info") or "") + "\n" + nfe_doc.extracted_text)
+                workbook_ref = _load_workbook_reference(wb_bytes, str(nfe_data.get("emitter_cnpj") or ""), months)
+
+            res = validate_nfe_data(
+                nfe_data,
+                workbook_ref=workbook_ref,
+                expected_recipient_cnpj=payload.expected_recipient_cnpj,
+                expected_ncm=payload.expected_ncm,
+                allowed_csts=allowed_csts,
+                nfe_config=cfg["nfe_config"],
+            )
+            summary = res["summary"]
+            decision = res["decision"]
+            if decision == "LIBERAR":
+                approved += 1
+                status_label = "Liberar"
+            else:
+                needs_correction += 1
+                status_label = "Corrigir"
+
+            inv_total = summary.get("invoice_total")
+            if isinstance(inv_total, (int, float)):
+                total_invoice_value += float(inv_total)
+
+            divergences = [
+                f"{c['field']}: {c['message']}"
+                for c in res["checks"]
+                if c["status"] == "error"
+            ]
+            items.append({
+                "document_id": nfe_doc.id,
+                "document_name": nfe_doc.original_name,
+                "decision": decision,
+                "status_label": status_label,
+                "nf_number": summary.get("nf_number") or "",
+                "series": summary.get("series") or "",
+                "issue_date": summary.get("issue_date") or "",
+                "emitter_name": summary.get("sta_name") or summary.get("emitter_name") or "",
+                "emitter_cnpj": summary.get("emitter_cnpj") or "",
+                "emitter_uf": summary.get("emitter_uf") or "",
+                "products_total": summary.get("products_total"),
+                "ipi_total": summary.get("ipi_total"),
+                "icms_total": summary.get("icms_total"),
+                "invoice_total": inv_total,
+                "errors_count": res["errors_count"],
+                "warnings_count": res["warnings_count"],
+                "divergences": divergences,
+                "error_detail": "",
+                "result": res,
+            })
+        except HTTPException as exc:
+            failed += 1
+            detail = str(exc.detail)
+            items.append({
+                "document_id": nfe_doc.id,
+                "document_name": nfe_doc.original_name,
+                "decision": "ERRO",
+                "status_label": "Erro",
+                "nf_number": "",
+                "series": "",
+                "issue_date": "",
+                "emitter_name": "",
+                "emitter_cnpj": "",
+                "emitter_uf": "",
+                "products_total": None,
+                "ipi_total": None,
+                "icms_total": None,
+                "invoice_total": None,
+                "errors_count": 1,
+                "warnings_count": 0,
+                "divergences": [detail],
+                "error_detail": detail,
+                "result": None,
+            })
+
+    audit(
+        db,
+        user,
+        "nfe.validated_batch",
+        f"{len(items)} notas -> {approved} liberar, {needs_correction} corrigir, {failed} erro",
+    )
+    db.commit()
+
+    return {
+        "summary": {
+            "total": len(items),
+            "approved": approved,
+            "needs_correction": needs_correction,
+            "failed": failed,
+            "total_invoice_value": round(total_invoice_value, 2),
+        },
+        "items": items,
+    }
+
+
+@router.post("/validate-batch")
+def validate_nfe_batch(payload: ValidateNfeBatchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return _run_batch_validation(payload, user, db)
+
+
+@router.post("/export-batch")
+def export_nfe_batch(payload: ExportNfeBatchRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    batch = _run_batch_validation(payload, user, db)
+    headers = [
+        "Arquivo",
+        "Status",
+        "Número NF",
+        "Série",
+        "Emissão",
+        "Fornecedor / Emitente",
+        "CNPJ Emitente",
+        "UF",
+        "Valor Produtos",
+        "IPI",
+        "ICMS",
+        "Valor Total NF",
+        "Qtd Divergências",
+        "Divergências Encontradas",
+    ]
+
+    if payload.format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")
+        writer.writerow(headers)
+        for item in batch["items"]:
+            div_text = " | ".join(item["divergences"]) if item["divergences"] else "Nenhuma"
+            writer.writerow([
+                _spreadsheet_safe(item["document_name"]),
+                _spreadsheet_safe(item["status_label"]),
+                _spreadsheet_safe(item["nf_number"]),
+                _spreadsheet_safe(item["series"]),
+                _spreadsheet_safe(item["issue_date"]),
+                _spreadsheet_safe(item["emitter_name"]),
+                _spreadsheet_safe(item["emitter_cnpj"]),
+                _spreadsheet_safe(item["emitter_uf"]),
+                f"{item['products_total']:.2f}" if item["products_total"] is not None else "",
+                f"{item['ipi_total']:.2f}" if item["ipi_total"] is not None else "",
+                f"{item['icms_total']:.2f}" if item["icms_total"] is not None else "",
+                f"{item['invoice_total']:.2f}" if item["invoice_total"] is not None else "",
+                item["errors_count"],
+                _spreadsheet_safe(div_text),
+            ])
+        return StreamingResponse(
+            iter(["\ufeff" + buf.getvalue()]),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=validacao-nfe-lote.csv"},
+        )
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wb = Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "Resumo"
+    summary = batch["summary"]
+    ws_sum.append(["Indicador", "Valor"])
+    for cell in ws_sum[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill(start_color="173B65", end_color="173B65", fill_type="solid")
+    ws_sum.append(["Total de notas analisadas", summary["total"]])
+    ws_sum.append(["Liberar", summary["approved"]])
+    ws_sum.append(["Corrigir", summary["needs_correction"]])
+    ws_sum.append(["Erros de leitura", summary["failed"]])
+    ws_sum.append(["Valor total consolidado (R$)", summary["total_invoice_value"]])
+    ws_sum["B6"].number_format = 'R$ #,##0.00'
+    ws_sum.column_dimensions["A"].width = 32
+    ws_sum.column_dimensions["B"].width = 22
+
+    ws = wb.create_sheet("Notas Fiscais")
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill(start_color="173B65", end_color="173B65", fill_type="solid")
+
+    for row_idx, item in enumerate(batch["items"], start=2):
+        div_text = " | ".join(item["divergences"]) if item["divergences"] else "Nenhuma"
+        ws.append([
+            _spreadsheet_safe(item["document_name"]),
+            _spreadsheet_safe(item["status_label"]),
+            _spreadsheet_safe(item["nf_number"]),
+            _spreadsheet_safe(item["series"]),
+            _spreadsheet_safe(item["issue_date"]),
+            _spreadsheet_safe(item["emitter_name"]),
+            _spreadsheet_safe(item["emitter_cnpj"]),
+            _spreadsheet_safe(item["emitter_uf"]),
+            item["products_total"],
+            item["ipi_total"],
+            item["icms_total"],
+            item["invoice_total"],
+            item["errors_count"],
+            _spreadsheet_safe(div_text),
+        ])
+        for col_letter in ("I", "J", "K", "L"):
+            if ws[f"{col_letter}{row_idx}"].value is not None:
+                ws[f"{col_letter}{row_idx}"].number_format = 'R$ #,##0.00'
+
+    widths = [32, 12, 14, 8, 13, 30, 20, 6, 16, 14, 14, 16, 16, 55]
+    for col_idx, width in enumerate(widths, start=1):
+        col_letter = ws.cell(row=1, column=col_idx).column_letter
+        ws.column_dimensions[col_letter].width = width
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=validacao-nfe-lote.xlsx"},
+    )

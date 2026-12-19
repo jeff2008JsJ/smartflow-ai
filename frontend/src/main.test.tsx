@@ -10,9 +10,10 @@ function jsonResponse(body: unknown, status = 200) {
   })
 }
 
-describe('App authentication & recovery flows', () => {
+describe('App landing, demo, authentication & recovery flows', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    sessionStorage.clear()
     history.replaceState(null, '', '/')
   })
 
@@ -23,13 +24,57 @@ describe('App authentication & recovery flows', () => {
     expect(screen.getByPlaceholderText('Nome da empresa')).toBeInTheDocument()
   })
 
-  it('submits forgot-password request and displays confirmation notice', async () => {
+  it('shows public commercial landing page when needs_setup=false and supports 1-click demo login', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/auth/bootstrap-status')) return Promise.resolve(jsonResponse({ needs_setup: false }))
+      if (url.endsWith('/api/v1/auth/demo-login')) {
+        return Promise.resolve(jsonResponse({
+          access_token: 'demo-jwt-token',
+          token_type: 'bearer',
+          user: {
+            id: 99,
+            company_id: 99,
+            company_name: 'Horizonte Soluções (Demo)',
+            name: 'Visitante Demo',
+            email: 'demo@smartflow.exemplo',
+            role: 'admin',
+            is_platform_admin: false,
+            is_demo: true,
+          },
+        }))
+      }
+      if (url.endsWith('/api/v1/company/modules')) return Promise.resolve(jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} }))
+      if (url.endsWith('/api/v1/company/branding')) return Promise.resolve(jsonResponse({ brand_name: 'Horizonte Soluções (Demo)', logo_url: '', primary_color: '#173b65', accent_color: '#0f766e', company_name: 'Horizonte Soluções (Demo)' }))
+      if (url.endsWith('/api/v1/reports/summary')) {
+        return Promise.resolve(jsonResponse({
+          processes: { total: 3, by_status: { todo: 1, in_progress: 1, done: 1 }, overdue: 0, open: 2 },
+          automations: { active: 1, runs_30d: 0, success_30d: 0, failed_30d: 0 },
+          hours_saved_30d: 0,
+          daily_runs: [],
+          usage: { plan: 'pro', limits: {} },
+        }))
+      }
+      return Promise.resolve(jsonResponse([]))
+    })
+
+    render(<App />)
+    expect(await screen.findByText(/Automatize NF-e, documentos e processos/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /testar demonstração em 1 clique/i }))
+
+    expect(await screen.findByText(/Modo demonstração:/i)).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/demo-login', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('navigates from landing to login and submits forgot-password request', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(jsonResponse({ needs_setup: false }))
       .mockResolvedValueOnce(jsonResponse({ message: 'Se o e-mail estiver cadastrado, enviaremos as instruções de recuperação.', smtp_configured: true }))
 
     render(<App />)
+    await user.click(await screen.findByRole('button', { name: /^entrar$/i }))
     expect(await screen.findByText('Bem-vindo de volta')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /esqueci minha senha/i }))
     await user.type(screen.getByPlaceholderText('nome@empresa.com'), 'admin@empresa.com')
@@ -79,7 +124,7 @@ describe('App authentication & recovery flows', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({ needs_setup: false }))
 
     render(<App />)
-    expect(await screen.findByText('Bem-vindo de volta')).toBeInTheDocument()
+    expect(await screen.findByText(/Automatize NF-e, documentos e processos/i)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /escuro/i }))
     expect(document.documentElement.dataset.theme).toBe('dark')
@@ -93,8 +138,8 @@ describe('App authentication & recovery flows', () => {
     expect(localStorage.getItem('sf_theme_mode')).toBe('auto')
   })
 
-  it('opens Termos de Uso and Política de Privacidade (LGPD) from login and cookie banner', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ needs_setup: false }))
+  it('opens Termos de Uso and Política de Privacidade (LGPD) from landing and cookie banner', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({ needs_setup: false }))
     const user = userEvent.setup()
     render(<App />)
 
