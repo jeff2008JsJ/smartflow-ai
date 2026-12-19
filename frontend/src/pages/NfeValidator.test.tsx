@@ -13,6 +13,7 @@ function jsonResponse(body: unknown, status = 200) {
 describe('NfeValidator batch mode and Excel/CSV export', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('authorizes a saved validation and shows its new send history', async () => {
@@ -39,6 +40,68 @@ describe('NfeValidator batch mode and Excel/CSV export', () => {
     expect(await screen.findByText('Liberada')).toBeVisible()
     expect(screen.getByText('Enviado via SMTP')).toBeVisible()
     expect(fetch).toHaveBeenCalledWith('/api/v1/nfe/validations/2/reply/approval', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('previews and copies a saved divergence email without sending it', async () => {
+    const user = userEvent.setup()
+    const html = '<html><body><table><tr><td>Divergência</td></tr></table></body></html>'
+    const plain = '1. Divergência'
+    let failPreview = true
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const path = String(input)
+      if (path.endsWith('/modules')) return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: {} })
+      if (path.endsWith('/validations')) return jsonResponse([
+        { id: 2, filename: 'NF-exemplo.xml', created_at: '2026-12-19T10:00:00Z', status: 'pending' },
+      ])
+      if (path.endsWith('/validations/2')) return jsonResponse({
+        validation_id: 2, decision: 'CORRIGIR_STA', errors_count: 1, warnings_count: 0, summary: { nf_number: '0002' },
+        checks: [], items_comparison: [], reply_status: 'pending', replies: [],
+      })
+      if (path.endsWith('/reply/correction/preview')) {
+        return failPreview ? jsonResponse({ detail: 'Validação não encontrada.' }, 404)
+          : jsonResponse({ subject: 'Solicitação de correção — NF-e 0002', text_body: plain, html_body: html })
+      }
+      return jsonResponse([])
+    })
+    const write = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+    vi.spyOn(navigator.clipboard, 'write').mockImplementation(write)
+    class TestClipboardItem {
+      constructor(readonly data: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', TestClipboardItem)
+
+    render(<NfeValidator />)
+    await user.selectOptions(await screen.findByLabelText('Validações recentes'), '2')
+    const open = await screen.findByRole('button', { name: 'Prévia do e-mail' })
+    expect(screen.queryByTitle('Prévia do e-mail de divergências')).not.toBeInTheDocument()
+    await user.click(open)
+    expect(await screen.findByText('Validação não encontrada.')).toBeVisible()
+    expect(screen.queryByTitle('Prévia do e-mail de divergências')).not.toBeInTheDocument()
+
+    failPreview = false
+    await user.click(open)
+    expect(await screen.findByTitle('Prévia do e-mail de divergências')).toHaveAttribute('srcdoc', html)
+    expect(screen.getByText('Solicitação de correção — NF-e 0002')).toBeVisible()
+    const copy = screen.getByRole('button', { name: 'Copiar formatado (Outlook)' })
+    await user.click(copy)
+    expect(await screen.findByText('E-mail formatado copiado.')).toBeVisible()
+    const [{ data }] = write.mock.calls[0][0] as TestClipboardItem[]
+    expect(data['text/html'].type).toBe('text/html')
+    expect(data['text/plain'].type).toBe('text/plain')
+    expect(await data['text/html'].text()).toBe(html)
+    expect(await data['text/plain'].text()).toBe(plain)
+
+    vi.stubGlobal('ClipboardItem', undefined)
+    await user.click(copy)
+    expect(await screen.findByText('E-mail copiado em texto simples.')).toBeVisible()
+    expect(writeText).toHaveBeenCalledWith(plain)
+    writeText.mockRejectedValueOnce(new Error('Clipboard denied'))
+    await user.click(copy)
+    expect(await screen.findByText(/não foi possível copiar/i)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Fechar prévia do e-mail' }))
+    expect(screen.queryByTitle('Prévia do e-mail de divergências')).not.toBeInTheDocument()
+    expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: 'POST' }))
   })
 
   it('validates multiple NF-e documents in batch and triggers Excel/CSV export', async () => {

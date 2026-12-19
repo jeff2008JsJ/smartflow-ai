@@ -117,6 +117,40 @@ describe('Settings (invites & Stripe billing)', () => {
     })
   })
 
+  it('saves and clears per-company correction instructions and email signature', async () => {
+    const user = userEvent.setup()
+    let config = { correction_guidelines: '', email_signature: '' }
+    const saved: typeof config[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/company/modules')) return jsonResponse([])
+      if (init?.method === 'PUT') {
+        const { correction_guidelines, email_signature } = JSON.parse(String(init.body)).nfe_config
+        config = { correction_guidelines, email_signature }
+        saved.push(config)
+      }
+      return jsonResponse({ enabled_modules: { nfe_validator: true }, nfe_config: config })
+    })
+
+    render(<Settings user={adminUser} branding={defaultBranding} onBranding={vi.fn()} initialTab="Módulos" />)
+    const guidelines = await screen.findByRole('textbox', { name: /orientações para correção/i })
+    const signature = screen.getByRole('textbox', { name: /assinatura de e-mail/i })
+    expect(guidelines).toHaveValue('')
+    expect(signature).toHaveValue('')
+    await user.type(guidelines, 'Envie o XML{Enter}Informe o pedido')
+    await user.type(signature, 'Equipe Fiscal{Enter}Empresa Exemplo')
+    const save = screen.getByRole('button', { name: /salvar regras da empresa/i })
+    await user.click(save)
+    expect(await screen.findByText('Regras do Validador NF-e salvas para esta empresa.')).toBeVisible()
+    expect(saved).toEqual([{ correction_guidelines: 'Envie o XML\nInforme o pedido', email_signature: 'Equipe Fiscal\nEmpresa Exemplo' }])
+    expect(guidelines).toHaveValue(saved[0].correction_guidelines)
+    expect(signature).toHaveValue(saved[0].email_signature)
+    await user.clear(guidelines)
+    await user.clear(signature)
+    await user.click(save)
+    expect(await screen.findByText('Regras do Validador NF-e salvas para esta empresa.')).toBeVisible()
+    expect(saved[1]).toEqual({ correction_guidelines: '', email_signature: '' })
+  })
+
   it('configures and tests Email/WhatsApp alerts in Alertas tab', async () => {
     const user = userEvent.setup()
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

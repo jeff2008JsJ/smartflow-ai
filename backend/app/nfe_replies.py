@@ -1,4 +1,5 @@
 import re
+from html import escape
 from typing import Literal
 from urllib.parse import quote, urlencode
 
@@ -16,6 +17,21 @@ from app.mailer import send_email
 from app.models import Document, NfeEmailReply, NfeValidation, User
 
 router = APIRouter(prefix="/api/v1/nfe/validations", tags=["Validação de NF-e"])
+
+ReplyAction = Literal["correction", "approval"]
+FISCAL_FIELDS = {
+    "Quantidade de Volumes", "Confronto de Itens (Planilha de Controle)",
+    "Valor Total dos Produtos", "Valor Total da NF",
+}
+FISCAL_NOTICE_TITLE = "Atenção fiscal — Ajuste SINIEF 07/2005"
+FISCAL_NOTICE = (
+    "A Carta de Correção Eletrônica (CC-e) não pode alterar valores da operação, preço unitário, "
+    "quantidades, base de cálculo, alíquotas ou valores de impostos. Se a NF-e já foi autorizada, "
+    "essas alterações exigem cancelamento e reemissão, observadas as regras e os prazos aplicáveis. "
+    "Se ainda não foi autorizada, ajuste o documento antes da emissão."
+)
+TABLE_COLUMNS = ("#", "Item / Campo", "Como está na NF", "Correção solicitada")
+TABLE_CELL_STYLE = "border:1px solid #cbd5e1;padding:8px;text-align:left;vertical-align:top;"
 
 
 def record_validation(db: Session, doc: Document, result: dict, nfe: dict) -> NfeValidation:
@@ -56,13 +72,110 @@ def email_recipients(raw: str) -> list[str]:
         raise HTTPException(422, "Confira os endereços de e-mail configurados.") from exc
 
 
-def deliver(recipients: list[str], subject: str, body: str, *, demo: bool) -> tuple[str, str | None]:
-    failed = [to for to in recipients if demo or not send_email(to, subject, body)]
+def deliver(recipients: list[str], subject: str, body: str, html_body: str | None = None, *, demo: bool) -> tuple[str, str | None]:
+    failed = [to for to in recipients if demo or not send_email(to, subject, body, html_body)]
     if not failed:
         return "sent", None
     delivery = "partial" if len(failed) < len(recipients) else "manual" if demo or not settings.smtp_configured else "failed"
     query = urlencode({"subject": subject, "body": body}, quote_via=quote)
     return delivery, f"mailto:{','.join(quote(to, safe='@') for to in failed)}?{query}"
+
+
+def html_text(value: str) -> str:
+    return "<br>".join(escape(line) for line in value.splitlines())
+
+
+def divergence_table(divergences: list[dict]) -> str:
+    headings = "".join(f'<th scope="col" style="{TABLE_CELL_STYLE}background-color:#eaf0f6;">{label}</th>'
+                       for label in TABLE_COLUMNS)
+    rows = "".join(
+        "<tr>" + "".join(f'<td style="{TABLE_CELL_STYLE}">{cell}</td>' for cell in (
+            str(number), f"<strong>{html_text(check['field'])}</strong><br>{html_text(check['message'])}",
+            html_text(check["found"]), html_text(check["expected"]),
+        )) + "</tr>"
+        for number, check in enumerate(divergences, 1)
+    )
+    if not rows:
+        rows = f'<tr><td colspan="4" style="{TABLE_CELL_STYLE}">Nenhuma divergência registrada.</td></tr>'
+    return (f'<table width="100%" cellpadding="0" cellspacing="0" '
+            f'style="border-collapse:collapse;font-size:14px;"><thead><tr>{headings}</tr></thead>'
+            f'<tbody>{rows}</tbody></table>')
+
+
+def render_reply(row: NfeValidation, action: ReplyAction, cfg: dict, company_name: str) -> dict:
+    summary = row.result["summary"]
+    divergences = [check for check in row.result["checks"] if check["status"] == "error"]
+    divergence_list = "\n".join(
+        f"{number}. {check['field']}: {check['message']} "
+        f"(Encontrado: {check['found']}; esperado: {check['expected']})"
+        for number, check in enumerate(divergences, 1)
+    )
+    variables = {
+        "nf_number": str(summary.get("nf_number") or row.filename),
+        "partner": str(summary.get("sta_name") or summary.get("emitter_name") or cfg["partner_label"]),
+        "company": company_name,
+        "divergences": divergence_list,
+    }
+
+    def render(template: str) -> str:
+        return re.sub(r"\{([a-z_]+)\}", lambda match: variables.get(match[1], match[0]), template)
+
+    subject = " ".join(render(cfg[f"{action}_subject"]).split())[:240]
+    template = cfg[f"{action}_body"]
+    text_parts, html_parts = [], []
+
+    def add_paragraph(text: str) -> None:
+        if text.strip():
+            text_parts.append(text.strip())
+            html_parts.append(f'<p style="margin:0 0 16px;">{html_text(text.strip())}</p>')
+
+    correction = action == "correction"
+    requires_reissue_notice = correction and any(
+        check["field"] in FISCAL_FIELDS or re.match(r"^(IPI|ICMS)(?:\s|$)", check["field"])
+        for check in divergences
+    )
+    if correction:
+        header = (f"NF-e nº {summary.get('nf_number') or 'Não informado'}\n"
+                  f"Arquivo: {row.filename}\nDivergências: {len(divergences)}")
+        text_parts.append(header)
+        html_parts.append(f'<p style="background-color:#eaf0f6;padding:12px;margin:0 0 16px;">{html_text(header)}</p>')
+
+        before, _, after = template.partition("{divergences}")
+        add_paragraph(render(before))
+        text_parts.append(divergence_list or "Nenhuma divergência registrada.")
+        html_parts.append(divergence_table(divergences))
+        if requires_reissue_notice:
+            text_parts.append(f"{FISCAL_NOTICE_TITLE}\n{FISCAL_NOTICE}")
+            html_parts.append(f'<p style="background-color:#fff4d6;border:1px solid #d6a550;padding:12px;margin:16px 0;">'
+                              f'<strong>{FISCAL_NOTICE_TITLE}</strong><br>{FISCAL_NOTICE}</p>')
+
+        guidelines = [line.strip() for line in cfg["correction_guidelines"].splitlines() if line.strip()]
+        if len(guidelines) > 1:
+            guidelines = [re.sub(r"^(?:[-*•]\s*|\d+[.)]\s+)", "", line) for line in guidelines]
+            text_parts.append("Orientações para correção\n" + "\n".join(f"• {line}" for line in guidelines))
+            html_parts.append('<p style="margin:16px 0 0;"><strong>Orientações para correção</strong></p>'
+                              '<ul style="margin:4px 0 16px;padding-left:24px;">'
+                              + "".join(f"<li>{escape(line)}</li>" for line in guidelines) + "</ul>")
+        elif guidelines:
+            add_paragraph(f"Orientações para correção\n{guidelines[0]}")
+        add_paragraph(render(after.replace("{divergences}", "")))
+    else:
+        add_paragraph(render(template))
+    add_paragraph(cfg["email_signature"])
+
+    return {
+        "subject": subject,
+        "text_body": "\n\n".join(text_parts),
+        "html_body": ('<html lang="pt-BR"><body><div style="font-family:Arial,sans-serif;'
+                      'font-size:15px;line-height:1.45;color:#172033;">' + "".join(html_parts) + "</div></body></html>"),
+        "requires_reissue_notice": requires_reissue_notice,
+        "divergence_count": len(divergences),
+    }
+
+
+def check_reply_action(row: NfeValidation, action: ReplyAction) -> None:
+    if (action == "approval") != (row.result["decision"] == "LIBERAR"):
+        raise HTTPException(409, "A ação não é compatível com o resultado da validação.")
 
 
 def reply_view(row: NfeEmailReply) -> dict:
@@ -89,45 +202,37 @@ def validation_detail(validation_id: int, user: User = Depends(current_user), db
     return {**serialize_validation(row), "replies": [reply_view(reply) for reply in replies]}
 
 
+@router.get("/{validation_id}/reply/{action}/preview")
+def reply_preview(validation_id: int, action: ReplyAction,
+                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    cfg = module_config(db, user)
+    row = get_validation(db, user.company_id, validation_id)
+    check_reply_action(row, action)
+    return render_reply(row, action, cfg, user.company.name)
+
+
 @router.post("/{validation_id}/reply/{action}")
-def reply_to_issuer(validation_id: int, action: Literal["correction", "approval"],
+def reply_to_issuer(validation_id: int, action: ReplyAction,
                     user: User = Depends(current_user), db: Session = Depends(get_db)):
     from app.demo import is_demo_user
 
     cfg = module_config(db, user)
     row = get_validation(db, user.company_id, validation_id, lock=True)
-    approved = row.result["decision"] == "LIBERAR"
-    if (action == "approval") != approved:
-        raise HTTPException(409, "A ação não é compatível com o resultado da validação.")
+    check_reply_action(row, action)
     if row.status != "pending":
         raise HTTPException(409, "O e-mail desta validação já foi enviado.")
 
     recipients = email_recipients(cfg["reply_recipients"])
     if not recipients:
         raise HTTPException(422, "Configure os destinatários em Configurações > Módulos.")
-    summary = row.result["summary"]
-    variables = {
-        "nf_number": str(summary.get("nf_number") or row.filename),
-        "partner": str(summary.get("sta_name") or summary.get("emitter_name") or cfg["partner_label"]),
-        "company": user.company.name,
-        "divergences": "\n".join(f"• {check['field']}: {check['message']} (Encontrado: {check['found']}; esperado: {check['expected']})"
-                                 for check in row.result["checks"] if check["status"] == "error"),
-    }
-
-    def render(template: str) -> str:
-        return re.sub(r"\{([a-z_]+)\}", lambda match: variables.get(match[1], match[0]), template)
-
-    subject = " ".join(render(cfg[f"{action}_subject"]).split())[:240]
-    template = cfg[f"{action}_body"]
-    body = render(template)
-    if action == "correction" and "{divergences}" not in template:
-        body += "\n\n" + variables["divergences"]
-    delivery, mailto = deliver(recipients, subject, body, demo=is_demo_user(user))
+    message = render_reply(row, action, cfg, user.company.name)
+    subject, body = message["subject"], message["text_body"]
+    delivery, mailto = deliver(recipients, subject, body, message["html_body"], demo=is_demo_user(user))
     reply = NfeEmailReply(company_id=user.company_id, validation_id=row.id, action=action,
                           recipients=recipients, subject=subject, body=body, delivery=delivery)
     db.add(reply)
     if delivery == "sent":
-        row.status = "released" if approved else "correction_sent"
+        row.status = "released" if action == "approval" else "correction_sent"
     audit(db, user, f"nfe.reply.{action}", f"{row.id}: {delivery}")
     db.flush()
     response = {"reply": reply_view(reply), "reply_status": row.status, "mailto": mailto}

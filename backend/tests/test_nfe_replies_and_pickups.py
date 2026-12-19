@@ -1,10 +1,12 @@
 import io
 from datetime import date, timedelta
+from unittest.mock import MagicMock
 
+import pytest
 from openpyxl import load_workbook
 from sqlalchemy import select
 
-from app import alerts, nfe_replies, pickups
+from app import alerts, mailer, nfe_replies, pickups
 from app.config import settings
 from app.database import SessionLocal
 from app.demo import DEMO_XML_VALID
@@ -22,9 +24,9 @@ def enable(client, owner, company):
     assert response.status_code == 200
 
 
-def validate(client, headers, **overrides):
+def validate(client, headers, *, xml=DEMO_XML_VALID, **overrides):
     doc = client.post("/api/v1/documents", headers=headers,
-                      files={"file": ("exemplo.xml", DEMO_XML_VALID.encode(), "application/xml")})
+                      files={"file": ("exemplo.xml", xml.encode(), "application/xml")})
     assert doc.status_code == 201, doc.text
     result = client.post(f"{NFE}/validate", headers=headers, json={"nfe_document_id": doc.json()["id"], **overrides})
     assert result.status_code == 200, result.text
@@ -83,6 +85,89 @@ def test_nfe_replies_use_saved_result_and_tenant_templates(client, owner, tenant
     history = client.get(bad_route, headers=a).json()["replies"]
     assert [row["delivery"] for row in history] == ["sent", "manual"]
     assert all(row["created_at"] for row in history)
+
+
+def test_correction_preview_matches_smtp_and_can_be_copied_without_recipients(client, owner, tenants, monkeypatch):
+    a, b = tenants
+    enable(client, owner, "Empresa A")
+    enable(client, owner, "Empresa B")
+    modules = "/api/v1/company/modules"
+    cfg = {"correction_body": "Olá, <parceiro>\n\n{divergences}\n\nAté logo.",
+           "correction_guidelines": "- Envie o XML\n• Informe o pedido <123>",
+           "email_signature": "Equipe Fiscal & Logística\nEmpresa A"}
+    saved = client.put(modules, headers=a, json={"nfe_config": cfg}).json()["nfe_config"]
+    assert all(saved[key] == value for key, value in cfg.items())
+    other = client.get(modules, headers=b).json()["nfe_config"]
+    assert other["correction_guidelines"] == other["email_signature"] == ""
+    bad = validate(client, a, expected_recipient_cnpj="11222333000100")
+    validation = f"{NFE}/validations/{bad['validation_id']}"
+    route = validation + "/reply/correction"
+    preview = route + "/preview"
+    assert client.get(preview, headers=b).status_code == 404
+    assert client.get(validation + "/reply/approval/preview", headers=a).status_code == 409
+    response = client.get(preview, headers=a)
+    assert response.status_code == 200, response.text
+    message = response.json()
+    assert message["requires_reissue_notice"] is False
+    assert message["divergence_count"] == bad["errors_count"] == 1
+    for label in ("#", "Item / Campo", "Como está na NF", "Correção solicitada"):
+        assert f">{label}</th>" in message["html_body"]
+    for body in (message["html_body"], message["text_body"]):
+        assert "NF-e nº 000438" in body
+        assert "Arquivo: exemplo.xml" in body
+        assert "Divergências: 1" in body
+        assert "CNPJ Destinatário" in body
+        assert "Ajuste SINIEF" not in body
+    assert message["html_body"].count("<table ") == 1
+    assert "Olá, &lt;parceiro&gt;" in message["html_body"]
+    assert "<li>Informe o pedido &lt;123&gt;</li>" in message["html_body"]
+    assert "Equipe Fiscal &amp; Logística<br>Empresa A" in message["html_body"]
+    assert "Orientações para correção\n• Envie o XML\n• Informe o pedido <123>" in message["text_body"]
+    assert "Equipe Fiscal & Logística\nEmpresa A" in message["text_body"]
+    assert client.get(validation, headers=a).json()["replies"] == []
+    assert client.post(route, headers=a).status_code == 422
+
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_from", "no-reply@example.com")
+    smtp = MagicMock()
+    monkeypatch.setattr(mailer.smtplib, "SMTP", smtp)
+    client.put(modules, headers=a, json={"nfe_config": {"reply_recipients": "fiscal@example.com"}})
+    sent = client.post(route, headers=a)
+    assert sent.status_code == 200 and sent.json()["reply"]["delivery"] == "sent"
+    mime = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+    assert mime.get_content_type() == "multipart/alternative"
+    assert mime["Subject"] == message["subject"]
+    assert mime.get_body(("plain",)).get_content().rstrip("\n") == message["text_body"]
+    assert mime.get_body(("html",)).get_content().rstrip("\n") == message["html_body"]
+
+    cleared = {"correction_guidelines": "", "email_signature": ""}
+    assert client.put(modules, headers=a, json={"nfe_config": cleared}).status_code == 200
+    saved = client.get(modules, headers=a).json()["nfe_config"]
+    assert all(saved[key] == value for key, value in cleared.items())
+    updated = client.get(preview, headers=a).json()
+    assert "Orientações para correção" not in updated["text_body"]
+    assert "Equipe Fiscal" not in updated["html_body"]
+
+
+@pytest.mark.parametrize(("original", "changed", "cfg", "field"), [
+    ("<vNF>1150.00</vNF>", "<vNF>1200.00</vNF>", {}, "Valor Total da NF"),
+    ("<qVol>2</qVol>", "<qVol>0</qVol>", {}, "Quantidade de Volumes"),
+    ("<vICMS>180.00</vICMS>", "<vICMS>0.00</vICMS>", {"icms_sp_rate": 18}, "ICMS (18% SP)"),
+])
+def test_correction_preview_warns_for_fiscal_divergences(client, owner, tenants, original, changed, cfg, field):
+    a, _ = tenants
+    enable(client, owner, "Empresa A")
+    client.put("/api/v1/company/modules", headers=a, json={"nfe_config": cfg})
+    bad = validate(client, a, xml=DEMO_XML_VALID.replace(original, changed))
+    assert [check["field"] for check in bad["checks"] if check["status"] == "error"] == [field]
+    route = f"{NFE}/validations/{bad['validation_id']}/reply/correction/preview"
+    message = client.get(route, headers=a).json()
+    assert message["requires_reissue_notice"] is True
+    assert message["divergence_count"] == 1
+    for key in ("html_body", "text_body"):
+        assert "Ajuste SINIEF 07/2005" in message[key]
+        assert "CC-e" in message[key]
+        assert "cancelamento e reemissão" in message[key]
 
 
 def test_pickup_sla_alerts_tracking_and_carrier_actions(client, owner, tenants, monkeypatch):

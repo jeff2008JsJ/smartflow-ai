@@ -24,6 +24,7 @@ type ValidationResult = {
 }
 type ReplyStatus = 'pending' | 'correction_sent' | 'released'
 type Reply = { id: number; action: 'correction' | 'approval'; recipients: string[]; subject: string; delivery: string; created_at: string }
+type ReplyPreview = { subject: string; text_body: string; html_body: string }
 type Recent = { id: number; filename: string; created_at: string; status: ReplyStatus }
 const replyStatus: Record<ReplyStatus, string> = { pending: 'Pendente', correction_sent: 'Divergências enviadas', released: 'Liberada' }
 const replyDelivery: Record<string, string> = { sent: 'Enviado via SMTP', manual: 'Preparado para envio manual', failed: 'Falha no envio', partial: 'Envio parcial' }
@@ -69,18 +70,55 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [mailto, setMailto] = useState('')
+  const [preview, setPreview] = useState<ReplyPreview | null>(null)
+  const [copyNotice, setCopyNotice] = useState('')
   const approved = result.decision === 'LIBERAR'
+  const replyUrl = `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`
   async function send() {
     setBusy(true); setError(''); setMailto('')
     try {
       const data = await api<{ reply: Reply; reply_status: ReplyStatus; mailto: string | null }>(
-        `/api/v1/nfe/validations/${result.validation_id}/reply/${approved ? 'approval' : 'correction'}`, { method: 'POST' })
+        replyUrl, { method: 'POST' })
       setReplies(previous => [data.reply, ...previous])
       setStatus(data.reply_status)
       setMailto(data.mailto ?? '')
       onReply()
     } catch (err: any) { setError(err.message) }
     finally { setBusy(false) }
+  }
+  async function togglePreview() {
+    setError(''); setCopyNotice('')
+    if (preview) {
+      setPreview(null)
+      return
+    }
+    setBusy(true)
+    try {
+      setPreview(await api<ReplyPreview>(`${replyUrl}/preview`))
+    } catch (err: any) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+  async function copyPreview() {
+    if (!preview) return
+    setError(''); setCopyNotice('')
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([preview.html_body], { type: 'text/html' }),
+          'text/plain': new Blob([preview.text_body], { type: 'text/plain' }),
+        })])
+        setCopyNotice('E-mail formatado copiado.')
+        return
+      } catch {
+        // Alguns navegadores só permitem copiar texto.
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(preview.text_body)
+      setCopyNotice('E-mail copiado em texto simples.')
+    } catch {
+      setError('Não foi possível copiar. Selecione e copie o conteúdo na prévia.')
+    }
   }
   async function createPickup() {
     setBusy(true); setError('')
@@ -96,10 +134,19 @@ function ValidationActions({ result, onReply, onPickupCreated }: { result: Valid
       <button className="primary-action" type="button" disabled={busy || status !== 'pending'} onClick={send}>
         {approved ? 'Autorizar emissão na SEFAZ' : 'Enviar divergências para correção'}
       </button>
+      {!approved && <button className="secondary-action" type="button" disabled={busy} aria-expanded={Boolean(preview)} onClick={togglePreview}>
+        {preview ? 'Fechar prévia do e-mail' : 'Prévia do e-mail'}
+      </button>}
       {approved && onPickupCreated && <button className="secondary-action" type="button" disabled={busy} onClick={createPickup}>Criar coleta</button>}
       {mailto && <a className="secondary-action" href={mailto}>Abrir no aplicativo de e-mail</a>}
     </div>
     <Alert>{error}</Alert>
+    {preview && <section aria-label="Prévia da resposta ao emissor">
+      <p><strong>Assunto:</strong> {preview.subject}</p>
+      <iframe title="Prévia do e-mail de divergências" sandbox="" srcDoc={preview.html_body} style={{ width: '100%', height: 360, border: '1px solid #cbd5e1', background: '#fff' }} />
+      <button className="secondary-action" type="button" onClick={copyPreview}><Copy size={14} /> Copiar formatado (Outlook)</button>
+      <Alert kind="success">{copyNotice}</Alert>
+    </section>}
     <h4 className="sub-title">Histórico de envios</h4>
     {replies.length ? <ul>{replies.map(reply => <li key={reply.id}>
       <strong>{replyDelivery[reply.delivery]}</strong> · {fmtDateTime(reply.created_at)} · {reply.subject} — {reply.recipients.join(', ')}

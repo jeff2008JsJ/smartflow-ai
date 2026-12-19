@@ -14,6 +14,8 @@ NFE_EMAIL_DEFAULTS = {
     "correction_body": "Olá, {partner},\n\nIdentificamos as divergências abaixo na NF-e {nf_number}. Por favor, corrija e reenvie para conferência:\n\n{divergences}\n\nObrigado,\n{company}",
     "approval_subject": "Emissão autorizada — NF-e {nf_number}",
     "approval_body": "Olá, {partner},\n\nA NF-e {nf_number} foi conferida. A emissão na SEFAZ está autorizada.\n\nObrigado,\n{company}",
+    "correction_guidelines": "",
+    "email_signature": "",
 }
 
 DEFAULT_NFE_CONFIG: dict[str, Any] = {
@@ -92,7 +94,7 @@ def _merge_nfe_config(raw: dict | None) -> dict[str, Any]:
         merged["partner_label"] = str(raw["partner_label"]).strip()[:40] or "fornecedor"
     for key, default in NFE_EMAIL_DEFAULTS.items():
         if isinstance(raw.get(key), str):
-            limit = 1000 if key == "reply_recipients" else 240 if key.endswith("_subject") else 4000
+            limit = 240 if key.endswith("_subject") else 4000 if key.endswith("_body") else 1000
             merged[key] = raw[key].strip()[:limit] or default
     return merged
 
