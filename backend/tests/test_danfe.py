@@ -125,6 +125,34 @@ def test_off_pattern_danfe_without_fiscal_sections_uses_ai(monkeypatch):
     assert result["items"] == [{"code": "A"}]
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_partial_danfe_keeps_parsed_items_and_checks_unrecognized_rows(monkeypatch, configured):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "ZZ/01 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", configured)
+
+    def model(system, messages):
+        assert '["ZZ/01"]' in system
+        return ('{"items":[{"code":"ABC-4","total_value":100},'
+                '{"code":"ZZ/01","ncm":"99999999","cst":"000","cfop":"5949","qty":1,"unit_value":10,"total_value":10}]}')
+
+    monkeypatch.setattr(nfe, "call_model", model)
+    parsed = nfe.extract_nfe_document(doc, _pdf(text))
+    assert parsed["items"][0]["total_value"] == 10
+    result = nfe.validate_nfe_data(parsed)
+    checks = {check["field"]: check for check in result["checks"]}
+    if configured:
+        assert [item["code"] for item in parsed["items"]] == ["ABC-4", "ZZ/01"]
+        assert result["summary"]["ai_extracted_fields"] == ["items"]
+        assert "Leitura dos itens do DANFE" not in checks
+        assert "ZZ/01" in checks["NCM dos Itens"]["message"]
+    else:
+        assert checks["Leitura dos itens do DANFE"]["status"] == "error"
+
+
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):
     headers, _ = tenants
     company_id = client.get("/api/v1/auth/me", headers=headers).json()["company_id"]

@@ -82,7 +82,15 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
     tax = _section(lines, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL)
     carrier = _section(lines, _CARRIER, _PRODUCTS, _ADDITIONAL)
     products = [line for page in pages for line in _section(page, _PRODUCTS, _ADDITIONAL)]
-    items = [item for line in products if (item := _item(line))]
+    items = []
+    unparsed_item_codes = []
+    for line in products:
+        if item := _item(line):
+            items.append(item)
+        else:
+            columns = line.split()
+            if len(columns) >= 5 and all(re.fullmatch(_NUMBER, value) for value in columns[-3:]):
+                unparsed_item_codes.append(columns[0].upper())
     header = lines[:next((i for i, line in enumerate(lines)
                          if any(re.fullmatch(label, _fold(line).strip())
                                 for label in (_RECIPIENT, _TAX, _CARRIER, _PRODUCTS, _ADDITIONAL))), len(lines))]
@@ -138,4 +146,5 @@ def parse_danfe_layout(text: str) -> dict[str, Any] | None:
         "invoice_total": _number(_field(tax, r"valor total da (?:nota|nf-e)")),
         "complementary_info": "\n".join(_section(lines, _ADDITIONAL)),
         "items": items,
+        "unparsed_item_codes": unparsed_item_codes,
     }
