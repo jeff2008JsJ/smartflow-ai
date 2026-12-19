@@ -186,6 +186,21 @@ def test_partial_danfe_keeps_parsed_items_and_checks_unrecognized_rows(monkeypat
         assert checks["Leitura dos itens do DANFE"]["status"] == "error"
 
 
+def test_danfe_does_not_clear_pending_item_without_cfop(monkeypatch):
+    text = _layout().replace(
+        "ZZ/01        Item fictício             85011019   000   5949  PC  1,00  10,00  10,00",
+        "ZZ/01 Item fictício 85011019 000 5949 PC 1,00 10,00 10,00",
+    )
+    doc = Document(stored_name="exemplo.pdf", extracted_text=text)
+    monkeypatch.setattr(type(nfe.settings), "assistant_configured", True)
+    monkeypatch.setattr(nfe, "call_model", lambda *_: '{"items":[{"code":"ZZ/01","ncm":"85011019","cst":"000","total_value":10}]}')
+
+    parsed = nfe.extract_nfe_document(doc, _pdf(text))
+    assert [item["code"] for item in parsed["items"]] == ["ABC-4"]
+    result = nfe.validate_nfe_data(parsed)
+    assert any(check["field"] == "Leitura dos itens do DANFE" and check["status"] == "error" for check in result["checks"])
+
+
 def test_danfe_pdf_validator_and_batch_export(client, tenants, owner, monkeypatch):
     headers, _ = tenants
     company_id = client.get("/api/v1/auth/me", headers=headers).json()["company_id"]

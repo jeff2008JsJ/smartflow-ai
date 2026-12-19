@@ -442,7 +442,8 @@ def _fill_danfe_missing(parsed: dict, text: str) -> dict:
                 recovered = []
                 for row in rows:
                     code = row.get("code", "").upper()
-                    if code in unparsed_codes and row.get("total_value") is not None:
+                    if (code in unparsed_codes and row.get("total_value") is not None
+                            and re.fullmatch(r"[0-9]{4}", row.get("cfop", ""))):
                         unparsed_codes.remove(code)
                         recovered.append(row)
                 if recovered:
@@ -831,8 +832,8 @@ def validate_nfe_data(
         elif not cst:
             cst_errors.append(f"{code or desc[:20]}: CST/CSOSN vazio")
 
-        if exp_cfop and uf and cfop and cfop != exp_cfop:
-            cfop_errors.append(f"{code or desc[:20]}: CFOP {cfop} (esperado {exp_cfop})")
+        if exp_cfop and uf and cfop != exp_cfop and (cfop or "items" in (nfe.get("ai_extracted_fields") or [])):
+            cfop_errors.append(f"{code or desc[:20]}: CFOP {cfop or 'vazio'} (esperado {exp_cfop})")
 
         if code:
             if code not in nf_items_agg:
