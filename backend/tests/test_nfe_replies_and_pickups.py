@@ -10,7 +10,7 @@ from app import alerts, mailer, nfe_replies, pickups
 from app.config import settings
 from app.database import SessionLocal
 from app.demo import DEMO_XML_VALID
-from app.models import CompanyAlertConfig, User, utcnow
+from app.models import CompanyAlertConfig, NfeValidation, User, utcnow
 
 NFE = "/api/v1/nfe"
 PICKUPS = "/api/v1/pickups"
@@ -90,6 +90,31 @@ def test_authorized_xml_exposes_sefaz_protocol_and_cannot_send_emission_email(cl
     assert client.get(route + "/preview", headers=a).status_code == 200
     assert client.post(route, headers=a).json()["reply_status"] == "released"
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("open_first", ["detail", "approval"])
+def test_legacy_validation_keeps_recovered_protocol_after_xml_is_deleted(client, owner, tenants, open_first):
+    a, _ = tenants
+    enable(client, owner, "Empresa A")
+    xml = DEMO_XML_VALID.replace("</nfeProc>", "<protNFe><infProt><tpAmb>1</tpAmb><cStat>100</cStat>"
+                                "<nProt>135260000000001</nProt></infProt></protNFe></nfeProc>")
+    validation_id = validate(client, a, xml=xml)["validation_id"]
+    with SessionLocal() as db:
+        row = db.get(NfeValidation, validation_id)
+        document_id = row.document_id
+        row.result = {**row.result, "summary": {key: value for key, value in row.result["summary"].items()
+                                                if key != "sefaz_protocol"}}
+        db.commit()
+
+    route = f"{NFE}/validations/{validation_id}"
+    approval = route + "/reply/approval"
+    if open_first == "detail":
+        assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"]["number"] == "135260000000001"
+    else:
+        assert client.post(approval, headers=a).status_code == 409
+    assert client.delete(f"/api/v1/documents/{document_id}", headers=a).status_code == 204
+    assert client.get(route, headers=a).json()["summary"]["sefaz_protocol"]["environment"] == "production"
+    assert client.post(approval, headers=a).status_code == 409
 
 
 def test_pickup_email_uses_selected_company_carrier_and_logistics_from_xml(client, owner, tenants, monkeypatch):

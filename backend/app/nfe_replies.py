@@ -63,16 +63,24 @@ def get_validation(db: Session, company_id: int, validation_id: int, *, lock: bo
     if not row:
         raise HTTPException(404, "Validação não encontrada.")
     summary = row.result["summary"]
-    if "sefaz_protocol" not in summary and row.document_id is not None:
+    protocol = summary.get("sefaz_protocol")
+    needs_backfill = "sefaz_protocol" not in summary or (protocol and "environment" not in protocol)
+    if needs_backfill and row.document_id is not None:
         from app.nfe import parse_nfe_xml
 
         document = db.get(Document, row.document_id)
         if document and document.company_id == company_id and document.original_name.lower().endswith(".xml"):
-            parsed = parse_nfe_xml(document.extracted_text or "") or {}
-            row.result = {**row.result, "summary": {**summary, "sefaz_protocol": parsed.get("sefaz_protocol")}}
-            row.pickup_data = {**row.pickup_data, **{
-                key: parsed.get(key) for key in ("pickup_address", "pickup_phone", "delivery_address")
-            }}
+            parsed = parse_nfe_xml(document.extracted_text or "")
+            if parsed and (not protocol or parsed["sefaz_protocol"]):
+                row.result = {**row.result, "summary": {**summary, "sefaz_protocol": parsed["sefaz_protocol"]}}
+                row.pickup_data = {**row.pickup_data, **{
+                    key: parsed.get(key) for key in ("pickup_address", "pickup_phone", "delivery_address")
+                }}
+                db.commit()
+                if lock:
+                    row = db.scalar(query.with_for_update())
+                    if not row:
+                        raise HTTPException(404, "Validação não encontrada.")
     return row
 
 
