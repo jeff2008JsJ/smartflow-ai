@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,24 @@ def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "delivered"
     assert response.json()["notes"] == "Entregue"
+
+
+def test_nfe_pickup_draft_requires_carrier_before_request(client, owner, tenants):
+    admin, _ = tenants
+    enable(client, owner, "Empresa A")
+    validation_id = validate(client, admin)["validation_id"]
+    route = "/api/v1/pickups"
+    result = client.post(f"{route}/from-nfe/{validation_id}", headers=admin)
+    assert result.status_code == 201, result.text
+    draft = result.json()
+    assert draft["status"] == "draft" and draft["carrier_id"] is None
+    path = f"{route}/{draft['id']}"
+    request = {**draft, "status": "requested", "expected_on": date.today().isoformat()}
+    assert client.put(path, headers=admin, json=request).status_code == 422
+    carrier_id = carrier(client, admin)
+    result = client.put(path, headers=admin, json={**request, "carrier_id": carrier_id})
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "requested"
 
 
 def test_document_cleanup_preserves_configured_workbook_and_validation_xml(client, owner, tenants):

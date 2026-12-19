@@ -405,7 +405,7 @@ def export_delays(fmt: Literal["xlsx", "csv"], user: User = Depends(pickup_user)
 @router.put("/{pickup_id}")
 def update_pickup(pickup_id: int, payload: PickupIn, user: User = Depends(pickup_user), db: Session = Depends(get_db)):
     row = pickup_for(db, user.company_id, pickup_id)
-    validate_pickup(db, user, payload, allow_unassigned=row.carrier_id is None)
+    validate_pickup(db, user, payload, allow_unassigned=row.carrier_id is None and row.status != "draft")
     if row.status != payload.status:
         change_status(db, row, payload.status)
     else:

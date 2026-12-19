@@ -245,7 +245,8 @@ export default function CarrierPickups({ initialPickupId, isAdmin }: { initialPi
         <Field label="NF-e(s) ou pedido"><input className="settings-input" required maxLength={240} value={pickupEdit.reference} onChange={e => setPickupEdit({ ...pickupEdit, reference: e.target.value })} /></Field>
         <div className="form-row">
           <Field label="Transportadora"><select className="settings-input"
-            required={!['draft', 'cancelled'].includes(pickupEdit.status) && (!pickupEdit.id || rows.some(row => row.id === pickupEdit.id && row.carrier_id !== null))}
+            required={!['draft', 'cancelled'].includes(pickupEdit.status) && (!pickupEdit.id ||
+              rows.some(row => row.id === pickupEdit.id && (row.carrier_id !== null || row.status === 'draft')))}
             value={pickupEdit.carrier_id ?? ''}
             onChange={e => setPickupEdit({ ...pickupEdit, carrier_id: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Selecione...</option>{carrierOptions}
