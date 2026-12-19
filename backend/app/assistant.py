@@ -335,6 +335,12 @@ def delete_messages(db: Session, *scope) -> None:
 
 
 @router.delete("/history", status_code=204)
+def clear_personal_history(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    delete_messages(db, AIMessage.company_id == user.company_id, AIMessage.user_id == user.id)
+    db.commit()
+
+
+@router.delete("/company-history", status_code=204)
 def clear_history(user: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
     delete_messages(db, AIMessage.company_id == user.company_id, AIMessage.user_id.is_not(None))
     audit(db, user, "assistant.history_cleared")

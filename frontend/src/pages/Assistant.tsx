@@ -53,7 +53,7 @@ export default function Assistant({ user, documentId, setDocumentId }: { user: U
     if (!confirm(id === undefined ? 'Excluir todas as conversas da empresa? Esta ação não pode ser desfeita.' : 'Excluir esta mensagem?')) return
     setDeleting(true); setError('')
     try {
-      await api(id === undefined ? '/api/v1/assistant/history' : `/api/v1/assistant/history/${id}`, { method: 'DELETE' })
+      await api(id === undefined ? '/api/v1/assistant/company-history' : `/api/v1/assistant/history/${id}`, { method: 'DELETE' })
       if (id === undefined) {
         clearScreen(); setHiddenMessages(new Set()); history.setData([])
       } else history.setData(history.data?.filter(message => message.id !== id))

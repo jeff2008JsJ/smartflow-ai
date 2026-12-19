@@ -19,8 +19,8 @@ def test_delete_item_and_clear_company_history(client, owner, tenants, module):
         enable(client, owner, "Empresa A")
         enable(client, owner, "Empresa B")
     route = f"/api/v1/{module}"
-    history = f"{route}/history"
-    listing = history if module == "assistant" else route
+    history = f"{route}/company-history" if module == "assistant" else f"{route}/history"
+    listing = f"{route}/history" if module == "assistant" else route
     item_base = listing
 
     def create(headers, email):
@@ -95,6 +95,26 @@ def test_delete_item_and_clear_company_history(client, owner, tenants, module):
             assert set(db.scalars(select(PickupEvent.pickup_id))) == {other}
             assert db.get(CarrierPickup, other) is not None
             assert len(client.get(f"{route}/carriers", headers=a).json()) == 2
+
+
+def test_legacy_assistant_cleanup_is_personal_even_for_admin(client, tenants):
+    admin, _ = tenants
+    member = invite_user(client, admin, "member@example.com", "member")
+    with SessionLocal() as db:
+        users = db.scalars(select(User).where(User.email.in_(("a@empresa-a.com", "member@example.com")))).all()
+        for user in users:
+            db.add(AIMessage(company_id=user.company_id, user_id=user.id, role="user", content=user.email))
+        db.commit()
+        company_id = users[0].company_id
+
+    route = "/api/v1/assistant/history"
+    assert client.delete(route, headers=admin).status_code == 204
+    assert client.get(route, headers=admin).json() == []
+    assert [row["content"] for row in client.get(route, headers=member).json()] == ["member@example.com"]
+    assert client.delete(route, headers=member).status_code == 204
+    assert client.get(route, headers=member).json() == []
+    with SessionLocal() as db:
+        assert usage(db, company_id)["ai_messages_month"] == 2
 
 
 def test_carrier_delete_detaches_own_pickups_without_deleting_them(client, owner, tenants):
